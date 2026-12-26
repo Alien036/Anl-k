@@ -1,12 +1,11 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, Paperclip, SendHorizontal, Smile, X } from "lucide-react";
-import { CHAT_MEDIA_ACCEPT, validateChatMediaFile } from "@/lib/cloudinary";
-import { readVideoMetadata } from "@/lib/videoCompress";
+import { validateMediaFile } from "@/services/mediaService";
 import {
   MediaPreviewModal,
-  type LocalPreviewItem,
+  type PendingMediaItem,
 } from "@/components/messages/MediaPreviewModal";
 import type { MessageReplyRef, UploadProgressItem } from "@/types/chat";
 
@@ -16,6 +15,9 @@ const EMOJI_PALETTE = [
   "👍", "👎", "👏", "🙌", "🙏", "💪", "🔥", "✨",
   "❤️", "💚", "💙", "💯", "🎉", "🚀", "☕", "📸",
 ];
+
+const MEDIA_ACCEPT =
+  "image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime";
 
 interface ChatInputProps {
   replyTo: MessageReplyRef | null;
@@ -29,10 +31,7 @@ interface ChatInputProps {
   onSendVideo: (
     file: File,
     caption: string,
-    onStatus: (status: {
-      stage: "compressing" | "uploading";
-      progress: number;
-    }) => void
+    onProgress: (items: UploadProgressItem[]) => void
   ) => Promise<void>;
   onTypingChange: (isTyping: boolean) => void;
 }
@@ -46,31 +45,30 @@ export function ChatInput({
   onTypingChange,
 }: ChatInputProps) {
   const [text, setText] = useState("");
-  const [previewItems, setPreviewItems] = useState<LocalPreviewItem[]>([]);
-  const [modalSending, setModalSending] = useState(false);
-  const [modalStatusLabel, setModalStatusLabel] = useState<string | null>(null);
-  const [modalProgress, setModalProgress] = useState(0);
-  const [modalError, setModalError] = useState<string | null>(null);
-
+  const [pendingMedia, setPendingMedia] = useState<PendingMediaItem[]>([]);
+  const [modalCaption, setModalCaption] = useState("");
+  const [uploads, setUploads] = useState<UploadProgressItem[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [emojiOpen, setEmojiOpen] = useState(false);
-  const [sendingText, setSendingText] = useState(false);
+  const [sending, setSending] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
   const lastTypingEmitRef = useRef<number>(0);
-  const previewUrlsRef = useRef<string[]>([]);
+  const pendingMediaRef = useRef<PendingMediaItem[]>([]);
 
-  previewUrlsRef.current = previewItems.map((i) => i.objectUrl);
+  useEffect(() => {
+    pendingMediaRef.current = pendingMedia;
+  }, [pendingMedia]);
 
   useEffect(() => {
     return () => {
       if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
-      for (const url of previewUrlsRef.current) {
-        URL.revokeObjectURL(url);
-      }
       onTypingChange(false);
+      for (const item of pendingMediaRef.current) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
     };
   }, [onTypingChange]);
 
@@ -106,123 +104,124 @@ export function ChatInput({
     textareaRef.current?.focus();
   };
 
-  const clearPreviewModal = () => {
-    setPreviewItems((prev) => {
-      for (const item of prev) URL.revokeObjectURL(item.objectUrl);
+  const clearPendingMedia = useCallback(() => {
+    setPendingMedia((prev) => {
+      for (const item of prev) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
       return [];
     });
-    setModalError(null);
-    setModalStatusLabel(null);
-    setModalProgress(0);
-  };
+    setModalCaption("");
+    setUploads([]);
+    setUploadError(null);
+  }, []);
 
   const handlePickMedia = (e: React.ChangeEvent<HTMLInputElement>) => {
     setUploadError(null);
-    setModalError(null);
     const rawFiles = Array.from(e.target.files ?? []);
     e.target.value = "";
     if (rawFiles.length === 0) return;
 
-    const validVideos: File[] = [];
-    const validPhotos: File[] = [];
+    const validImages: File[] = [];
+    let validVideo: File | null = null;
+    let firstError: string | null = null;
 
-    for (const file of rawFiles) {
+    for (const f of rawFiles) {
       try {
-        const kind = validateChatMediaFile(file);
-        if (kind === "video") validVideos.push(file);
-        else validPhotos.push(file);
+        const kind = validateMediaFile(f);
+        if (kind === "video") {
+          if (!validVideo) validVideo = f;
+        } else {
+          validImages.push(f);
+        }
       } catch (err) {
-        setUploadError(
-          err instanceof Error ? err.message : "Dosya seçilemedi."
-        );
+        if (!firstError) {
+          firstError =
+            err instanceof Error ? err.message : "Dosya seçilemedi.";
+        }
       }
     }
 
-    // Prioritize video preview if a video was selected (1 video at a time for crisp playback & compression)
-    if (validVideos.length > 0) {
-      const videoFile = validVideos[0];
-      const id = `vid_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const objectUrl = URL.createObjectURL(videoFile);
-      clearPreviewModal();
-      setPreviewItems([{ id, kind: "video", file: videoFile, objectUrl }]);
-
-      void readVideoMetadata(videoFile).then((meta) => {
-        setPreviewItems((curr) =>
-          curr.map((item) =>
-            item.id === id ? { ...item, durationSec: meta.durationSec } : item
-          )
-        );
-      });
+    if (firstError && !validVideo && validImages.length === 0) {
+      setUploadError(firstError);
       return;
     }
 
-    if (validPhotos.length > 0) {
-      const items: LocalPreviewItem[] = validPhotos.slice(0, 6).map((file) => ({
-        id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    // Revoke any previous pending previews before opening the new preview modal
+    setPendingMedia((prev) => {
+      for (const item of prev) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+      if (validVideo) {
+        return [
+          {
+            id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            kind: "video",
+            file: validVideo,
+            previewUrl: URL.createObjectURL(validVideo),
+          },
+        ];
+      }
+      return validImages.slice(0, 6).map((file) => ({
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         kind: "image",
         file,
-        objectUrl: URL.createObjectURL(file),
+        previewUrl: URL.createObjectURL(file),
       }));
-      clearPreviewModal();
-      setPreviewItems(items);
+    });
+
+    setModalCaption(text.trim());
+    if (firstError) {
+      setUploadError(firstError);
     }
   };
 
-  const handleRemovePreviewItem = (id: string) => {
-    setPreviewItems((prev) => {
+  const removePendingItem = (id: string) => {
+    setPendingMedia((prev) => {
       const target = prev.find((p) => p.id === id);
-      if (target) URL.revokeObjectURL(target.objectUrl);
+      if (target) URL.revokeObjectURL(target.previewUrl);
       return prev.filter((p) => p.id !== id);
     });
   };
 
-  const handleConfirmSendMedia = async (caption: string) => {
-    if (modalSending || previewItems.length === 0) return;
-    setModalSending(true);
-    setModalError(null);
-    setModalProgress(5);
+  const handleSendPendingMedia = async () => {
+    if (sending || pendingMedia.length === 0) return;
+    const cleanCaption = modalCaption.trim();
+
+    setSending(true);
+    setUploadError(null);
+    setEmojiOpen(false);
     onTypingChange(false);
+    if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
 
     try {
-      const first = previewItems[0];
+      const first = pendingMedia[0];
       if (first.kind === "video") {
-        setModalStatusLabel("Video hazırlanıyor...");
-        await onSendVideo(first.file, caption, ({ stage, progress }) => {
-          setModalProgress(progress);
-          setModalStatusLabel(
-            stage === "compressing"
-              ? `Video sıkıştırılıyor... %${progress}`
-              : `Video yükleniyor... %${progress}`
-          );
-        });
+        await onSendVideo(first.file, cleanCaption, setUploads);
       } else {
-        setModalStatusLabel("Fotoğraf yükleniyor...");
-        const files = previewItems.map((p) => p.file);
-        await onSendPhotos(files, caption, (items) => {
-          if (items.length === 0) return;
-          const avg = Math.round(
-            items.reduce((acc, cur) => acc + cur.progress, 0) / items.length
-          );
-          setModalProgress(avg);
-          setModalStatusLabel(`Fotoğraf yükleniyor... %${avg}`);
-        });
+        const files = pendingMedia.map((p) => p.file);
+        await onSendPhotos(files, cleanCaption, setUploads);
       }
-      clearPreviewModal();
+
+      clearPendingMedia();
+      setText("");
+      if (textareaRef.current) textareaRef.current.style.height = "auto";
     } catch (err) {
-      setModalError(
+      setUploads([]);
+      setUploadError(
         err instanceof Error ? err.message : "Medya gönderilemedi."
       );
     } finally {
-      setModalSending(false);
+      setSending(false);
     }
   };
 
-  const handleSendText = async () => {
-    if (sendingText) return;
+  const handleSendTextOnly = async () => {
+    if (sending) return;
     const cleanText = text.trim();
     if (!cleanText) return;
 
-    setSendingText(true);
+    setSending(true);
     setUploadError(null);
     setEmojiOpen(false);
     onTypingChange(false);
@@ -237,14 +236,14 @@ export function ChatInput({
         err instanceof Error ? err.message : "Mesaj gönderilemedi."
       );
     } finally {
-      setSendingText(false);
+      setSending(false);
     }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      void handleSendText();
+      void handleSendTextOnly();
     }
   };
 
@@ -282,7 +281,9 @@ export function ChatInput({
               <p className="text-[11px] font-semibold text-[#25d366]">
                 {replyTo.senderName} yanıtlanıyor
               </p>
-              <p className="text-xs text-[#aebac1] truncate">{replyTo.preview}</p>
+              <p className="text-xs text-[#aebac1] truncate">
+                {replyTo.preview}
+              </p>
             </div>
             <button
               type="button"
@@ -294,7 +295,7 @@ export function ChatInput({
           </div>
         ) : null}
 
-        {uploadError ? (
+        {uploadError && pendingMedia.length === 0 ? (
           <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-300">
             <span>{uploadError}</span>
             <button
@@ -313,7 +314,7 @@ export function ChatInput({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              disabled={sendingText || modalSending}
+              disabled={sending}
               aria-label="Fotoğraf veya video ekle"
               title="Fotoğraf veya video gönder"
               className="w-10 h-10 rounded-full text-[#aebac1] hover:text-[#e9edef] hover:bg-[#222525] flex items-center justify-center transition-colors"
@@ -323,7 +324,7 @@ export function ChatInput({
             <input
               ref={fileInputRef}
               type="file"
-              accept={CHAT_MEDIA_ACCEPT}
+              accept={MEDIA_ACCEPT}
               multiple
               onChange={handlePickMedia}
               className="hidden"
@@ -332,7 +333,7 @@ export function ChatInput({
             <button
               type="button"
               onClick={() => setEmojiOpen((v) => !v)}
-              disabled={sendingText}
+              disabled={sending}
               aria-label="Emoji seç"
               title="Emoji"
               className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${
@@ -359,13 +360,13 @@ export function ChatInput({
 
           <button
             type="button"
-            onClick={() => void handleSendText()}
-            disabled={sendingText || !text.trim()}
+            onClick={() => void handleSendTextOnly()}
+            disabled={sending || !text.trim()}
             aria-label="Gönder"
             title="Gönder"
             className="w-10 h-10 rounded-full bg-[#25d366] hover:bg-[#20bd5a] disabled:bg-[#222525] disabled:text-[#667781] text-[#111b21] flex items-center justify-center shrink-0 transition-all active:scale-95"
           >
-            {sendingText ? (
+            {sending ? (
               <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
               <SendHorizontal className="w-4 h-4" strokeWidth={2.3} />
@@ -374,16 +375,17 @@ export function ChatInput({
         </div>
       </div>
 
-      {/* Local On-Device Media Preview Modal */}
+      {/* Local Pre-Send Media Preview Modal */}
       <MediaPreviewModal
-        items={previewItems}
-        sending={modalSending}
-        statusLabel={modalStatusLabel}
-        progress={modalProgress}
-        error={modalError}
-        onRemoveItem={handleRemovePreviewItem}
-        onCancel={clearPreviewModal}
-        onSend={handleConfirmSendMedia}
+        items={pendingMedia}
+        caption={modalCaption}
+        onCaptionChange={setModalCaption}
+        sending={sending}
+        uploads={uploads}
+        error={uploadError}
+        onRemoveItem={removePendingItem}
+        onCancel={clearPendingMedia}
+        onSend={() => void handleSendPendingMedia()}
       />
     </>
   );

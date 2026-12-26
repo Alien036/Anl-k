@@ -11,6 +11,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import {
+  getCloudinaryVideoPosterUrl,
   optimizeCloudinaryUrl,
   optimizeCloudinaryVideoUrl,
 } from "@/lib/cloudinary";
@@ -57,14 +58,18 @@ export function MediaLightbox({
   if (!open || items.length === 0) return null;
 
   const current = items[index] ?? items[0];
+  const isVideo =
+    current.type === "video" || current.mimeType?.startsWith("video/");
 
   const handleDownload = () => {
     const link = document.createElement("a");
     link.href = current.url;
-    link.download =
-      current.type === "video"
-        ? `anlik-video-${current.id}.mp4`
-        : `anlik-foto-${current.id}.webp`;
+    const ext = isVideo
+      ? current.mimeType?.includes("webm")
+        ? "webm"
+        : "mp4"
+      : "webp";
+    link.download = `anlik-${isVideo ? "video" : "foto"}-${current.id}.${ext}`;
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -82,39 +87,43 @@ export function MediaLightbox({
           {index + 1} / {items.length}
         </div>
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setScale((s) => Math.max(1, Number((s - 0.5).toFixed(2))))}
-            aria-label="Uzaklaştır"
-            className="p-2 rounded-full text-zinc-300 hover:text-white hover:bg-white/10"
-          >
-            <ZoomOut className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setScale(1)}
-            aria-label="Sıfırla"
-            className="px-2 py-1 rounded-lg text-xs text-zinc-300 hover:text-white hover:bg-white/10"
-          >
-            {Math.round(scale * 100)}%
-          </button>
-          <button
-            type="button"
-            onClick={() => setScale((s) => Math.min(3.5, Number((s + 0.5).toFixed(2))))}
-            aria-label="Yakınlaştır"
-            className="p-2 rounded-full text-zinc-300 hover:text-white hover:bg-white/10"
-          >
-            <ZoomIn className="w-4 h-4" />
-          </button>
-          {scale !== 1 ? (
-            <button
-              type="button"
-              onClick={() => setScale(1)}
-              aria-label="Boyutu sıfırla"
-              className="p-2 rounded-full text-zinc-300 hover:text-white hover:bg-white/10"
-            >
-              <RotateCcw className="w-4 h-4" />
-            </button>
+          {!isVideo ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setScale((s) => Math.max(1, Number((s - 0.5).toFixed(2))))}
+                aria-label="Uzaklaştır"
+                className="p-2 rounded-full text-zinc-300 hover:text-white hover:bg-white/10"
+              >
+                <ZoomOut className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setScale(1)}
+                aria-label="Sıfırla"
+                className="px-2 py-1 rounded-lg text-xs text-zinc-300 hover:text-white hover:bg-white/10"
+              >
+                {Math.round(scale * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => setScale((s) => Math.min(3.5, Number((s + 0.5).toFixed(2))))}
+                aria-label="Yakınlaştır"
+                className="p-2 rounded-full text-zinc-300 hover:text-white hover:bg-white/10"
+              >
+                <ZoomIn className="w-4 h-4" />
+              </button>
+              {scale !== 1 ? (
+                <button
+                  type="button"
+                  onClick={() => setScale(1)}
+                  aria-label="Boyutu sıfırla"
+                  className="p-2 rounded-full text-zinc-300 hover:text-white hover:bg-white/10"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </button>
+              ) : null}
+            </>
           ) : null}
           <button
             type="button"
@@ -156,16 +165,20 @@ export function MediaLightbox({
           </button>
         ) : null}
 
-        {current.type === "video" ? (
+        {isVideo ? (
           <video
             key={current.id}
             src={optimizeCloudinaryVideoUrl(current.url)}
-            poster={current.thumbnailUrl || current.thumbDataUrl}
+            poster={
+              current.thumbnailUrl ||
+              current.thumbDataUrl ||
+              getCloudinaryVideoPosterUrl(current.url)
+            }
             controls
-            autoPlay
             playsInline
+            autoPlay
             preload="metadata"
-            className="max-h-[78dvh] max-w-[92vw] rounded-xl bg-black"
+            className="max-h-[78dvh] max-w-[92vw] rounded-xl bg-black shadow-2xl"
           />
         ) : (
           <img

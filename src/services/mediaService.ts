@@ -1,9 +1,15 @@
 import { isDemoMode } from "@/lib/firebase";
 import {
+  ALLOWED_IMAGE_MIME_TYPES,
+  ALLOWED_VIDEO_MIME_TYPES,
+  MAX_IMAGE_SIZE_BYTES,
+  MAX_IMAGE_SIZE_MB,
+  MAX_VIDEO_SIZE_BYTES,
+  MAX_VIDEO_SIZE_MB,
   getCloudinaryVideoPosterUrl,
   isCloudinaryConfigured,
+  resolveMimeType,
   uploadToCloudinary,
-  uploadVideoToCloudinary,
   validateImageFile,
   validateVideoFile,
 } from "@/lib/cloudinary";
@@ -12,10 +18,51 @@ import {
   type CompressedImageResult,
 } from "@/lib/imageCompress";
 import {
-  compressVideoFile,
   VIDEO_COMPRESS_THRESHOLD_BYTES,
+  compressVideoFile,
+  extractVideoMetadata,
 } from "@/lib/videoCompress";
 import type { MediaAttachment } from "@/types/chat";
+
+export {
+  ALLOWED_IMAGE_MIME_TYPES,
+  ALLOWED_VIDEO_MIME_TYPES,
+  MAX_IMAGE_SIZE_BYTES,
+  MAX_IMAGE_SIZE_MB,
+  MAX_VIDEO_SIZE_BYTES,
+  MAX_VIDEO_SIZE_MB,
+  validateImageFile,
+  validateVideoFile,
+};
+
+/**
+ * Validates any selected chat media file (photo or video) before preview or upload.
+ * Returns `"image"` or `"video"`, or throws a clear Turkish error message.
+ */
+export function validateMediaFile(file: File): "image" | "video" {
+  const mime = resolveMimeType(file);
+  if ((ALLOWED_IMAGE_MIME_TYPES as readonly string[]).includes(mime)) {
+    validateImageFile(file);
+    return "image";
+  }
+  if ((ALLOWED_VIDEO_MIME_TYPES as readonly string[]).includes(mime)) {
+    validateVideoFile(file);
+    return "video";
+  }
+  if (mime.startsWith("video/")) {
+    throw new Error(
+      "Desteklenmeyen video türü. Yalnızca MP4, WebM veya MOV (QuickTime) video yükleyebilirsiniz."
+    );
+  }
+  if (mime.startsWith("image/")) {
+    throw new Error(
+      "Desteklenmeyen fotoğraf türü. Yalnızca JPEG, PNG, WebP veya GIF yükleyebilirsiniz."
+    );
+  }
+  throw new Error(
+    "Desteklenmeyen dosya türü. Yalnızca JPEG, PNG, WebP, GIF fotoğraf veya MP4, WebM, MOV video yükleyebilirsiniz."
+  );
+}
 
 export async function uploadChatPhoto(params: {
   chatId: string;
@@ -64,6 +111,7 @@ export async function uploadChatPhoto(params: {
     blob: compressed.blob,
     fileName: `${mediaId}.${ext}`,
     folder: `anlik/chats/${chatId}`,
+    resourceType: "image",
     onProgress: (xhrPct) => {
       const scaled = Math.min(99, Math.round(25 + xhrPct * 0.75));
       onProgress?.(scaled);
@@ -89,53 +137,75 @@ export async function uploadChatVideo(params: {
   chatId: string;
   file: File;
   caption?: string;
-  onStatus?: (status: {
-    stage: "compressing" | "uploading";
-    progress: number;
-  }) => void;
+  onStage?: (stage: "compressing" | "uploading", percent: number) => void;
+  onProgress?: (percent: number) => void;
 }): Promise<MediaAttachment> {
-  const { chatId, file, caption, onStatus } = params;
+  const { chatId, file, caption, onStage, onProgress } = params;
   validateVideoFile(file);
 
-  const willCompress = file.size > VIDEO_COMPRESS_THRESHOLD_BYTES;
-  if (willCompress) {
-    onStatus?.({ stage: "compressing", progress: 2 });
+  let uploadBlob: Blob = file;
+  let uploadMime = resolveMimeType(file) || "video/mp4";
+  let durationSec = 0;
+  let width = 0;
+  let height = 0;
+  let posterDataUrl: string | undefined;
+
+  if (file.size > VIDEO_COMPRESS_THRESHOLD_BYTES) {
+    onStage?.("compressing", 0);
+    const compressed = await compressVideoFile(file, {
+      maxHeight: 720,
+      videoBitsPerSecond: 1_500_000,
+      onProgress: (pct) => {
+        onStage?.("compressing", pct);
+        onProgress?.(Math.round(pct * 0.4));
+      },
+    });
+    uploadBlob = compressed.blob;
+    uploadMime = compressed.mimeType;
+    durationSec = compressed.durationSec;
+    width = compressed.width;
+    height = compressed.height;
+    posterDataUrl = compressed.posterDataUrl;
+  } else {
+    const meta = await extractVideoMetadata(file).catch(() => ({
+      durationSec: 0,
+      width: 0,
+      height: 0,
+      posterDataUrl: undefined,
+    }));
+    durationSec = meta.durationSec;
+    width = meta.width;
+    height = meta.height;
+    posterDataUrl = meta.posterDataUrl;
   }
 
-  const processed = await compressVideoFile(file, {
-    thresholdBytes: VIDEO_COMPRESS_THRESHOLD_BYTES,
-    maxHeight: 720,
-    videoBitsPerSecond: 1_500_000,
-    onProgress: (pct) => {
-      onStatus?.({ stage: "compressing", progress: pct });
-    },
-  });
+  // Final safety check against 100 MB limit
+  if (uploadBlob.size > MAX_VIDEO_SIZE_BYTES) {
+    throw new Error(`Video boyutu en fazla ${MAX_VIDEO_SIZE_MB} MB olabilir.`);
+  }
 
   const cleanCaption = caption?.trim();
   const mediaId = `vid_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
-  onStatus?.({ stage: "uploading", progress: 2 });
-
   if (!isCloudinaryConfigured) {
     if (isDemoMode) {
-      onStatus?.({ stage: "uploading", progress: 100 });
-      const localUrl = URL.createObjectURL(processed.blob);
+      onStage?.("uploading", 60);
+      const localUrl = URL.createObjectURL(uploadBlob);
+      await new Promise((r) => setTimeout(r, 120));
+      onStage?.("uploading", 100);
+      onProgress?.(100);
       return {
         id: mediaId,
         type: "video",
         url: localUrl,
-        ...(processed.posterDataUrl
-          ? {
-              thumbnailUrl: processed.posterDataUrl,
-              thumbDataUrl: processed.posterDataUrl,
-            }
-          : {}),
-        width: processed.width,
-        height: processed.height,
-        mimeType: processed.mimeType,
-        size: processed.blob.size,
-        sizeBytes: processed.blob.size,
-        durationSec: processed.durationSec,
+        thumbnailUrl: posterDataUrl,
+        thumbDataUrl: posterDataUrl,
+        width: width || undefined,
+        height: height || undefined,
+        mimeType: uploadMime,
+        size: uploadBlob.size,
+        sizeBytes: uploadBlob.size,
+        durationSec: durationSec || undefined,
         ...(cleanCaption ? { caption: cleanCaption } : {}),
       };
     }
@@ -144,41 +214,44 @@ export async function uploadChatVideo(params: {
     );
   }
 
-  const ext = processed.mimeType.includes("webm")
+  const ext = uploadMime.includes("webm")
     ? "webm"
-    : processed.mimeType.includes("quicktime")
+    : uploadMime.includes("quicktime")
       ? "mov"
       : "mp4";
 
-  const result = await uploadVideoToCloudinary({
-    blob: processed.blob,
+  onStage?.("uploading", 0);
+  const result = await uploadToCloudinary({
+    blob: uploadBlob,
     fileName: `${mediaId}.${ext}`,
     folder: `anlik/chats/${chatId}`,
-    onProgress: (pct) => {
-      onStatus?.({ stage: "uploading", progress: pct });
+    resourceType: "video",
+    onProgress: (xhrPct) => {
+      onStage?.("uploading", xhrPct);
+      onProgress?.(xhrPct);
     },
   });
+  onStage?.("uploading", 100);
+  onProgress?.(100);
 
-  const posterUrl =
-    getCloudinaryVideoPosterUrl(result.secureUrl) ||
-    processed.posterDataUrl ||
-    undefined;
+  const thumbnailUrl =
+    getCloudinaryVideoPosterUrl(result.secureUrl) ?? posterDataUrl;
+  const finalDuration =
+    typeof result.duration === "number" && result.duration > 0
+      ? Math.round(result.duration)
+      : durationSec || undefined;
 
   return {
     id: mediaId,
     type: "video",
     url: result.secureUrl,
-    ...(posterUrl ? { thumbnailUrl: posterUrl } : {}),
-    ...(processed.posterDataUrl ? { thumbDataUrl: processed.posterDataUrl } : {}),
-    width: result.width || processed.width,
-    height: result.height || processed.height,
-    mimeType: processed.mimeType,
-    size: result.bytes || processed.blob.size,
-    sizeBytes: result.bytes || processed.blob.size,
-    durationSec:
-      typeof result.duration === "number" && result.duration > 0
-        ? Math.round(result.duration)
-        : processed.durationSec,
+    ...(thumbnailUrl ? { thumbnailUrl } : {}),
+    width: result.width || width || undefined,
+    height: result.height || height || undefined,
+    mimeType: uploadMime,
+    size: result.bytes || uploadBlob.size,
+    sizeBytes: result.bytes || uploadBlob.size,
+    ...(finalDuration ? { durationSec: finalDuration } : {}),
     ...(cleanCaption ? { caption: cleanCaption } : {}),
   };
 }
@@ -225,6 +298,7 @@ export async function uploadAvatarBlob(params: {
     blob: compressed.blob,
     fileName: safeName,
     folder,
+    resourceType: "image",
     onProgress: (xhrPct) => {
       const scaled = Math.min(99, Math.round(25 + xhrPct * 0.75));
       onProgress?.(scaled);

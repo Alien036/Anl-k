@@ -43,7 +43,6 @@ export function ActiveCallOverlay({
     isMuted,
     isCameraOff,
     isSpeakerOn,
-    remoteVolume,
     audioOutputs,
     selectedAudioOutputId,
     sinkIdSupported,
@@ -62,27 +61,31 @@ export function ActiveCallOverlay({
 
   const [audioMenuOpen, setAudioMenuOpen] = useState(false);
   const [pipPos, setPipPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [miniPos, setMiniPos] = useState<{ x: number; y: number }>({
+    x: 0,
+    y: 0,
+  });
   const dragStartRef = useRef<{
     pointerX: number;
     pointerY: number;
     originX: number;
     originY: number;
   } | null>(null);
-  const miniAudioRef = useRef<HTMLAudioElement | null>(null);
+  const miniDragRef = useRef<{
+    pointerId: number;
+    pointerX: number;
+    pointerY: number;
+    originX: number;
+    originY: number;
+    moved: boolean;
+  } | null>(null);
+  const miniCardRef = useRef<HTMLDivElement | null>(null);
+  const suppressMiniClickRef = useRef(false);
 
-  // Keep remote audio playing seamlessly when minimized in audio-call mode
+  // Reset floating mini card position when a new call starts or when toggling minimized
   useEffect(() => {
-    const el = miniAudioRef.current;
-    if (!el || !isMinimized || !remoteStream) return;
-    if (el.srcObject !== remoteStream) {
-      el.srcObject = remoteStream;
-    }
-    el.volume = Math.max(0, Math.min(1, remoteVolume));
-    if (selectedAudioOutputId && typeof el.setSinkId === "function") {
-      void el.setSinkId(selectedAudioOutputId).catch(() => {});
-    }
-    void el.play().catch(() => {});
-  }, [isMinimized, remoteStream, remoteVolume, selectedAudioOutputId]);
+    setMiniPos({ x: 0, y: 0 });
+  }, [activeCall?.id, isMinimized]);
 
   if (!activeCall) return null;
 
@@ -118,22 +121,93 @@ export function ActiveCallOverlay({
   };
 
   // ==================== MINIMIZED MODE ====================
+  const handleMiniPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("[data-mini-control='true']")) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    miniDragRef.current = {
+      pointerId: e.pointerId,
+      pointerX: e.clientX,
+      pointerY: e.clientY,
+      originX: miniPos.x,
+      originY: miniPos.y,
+      moved: false,
+    };
+  };
+
+  const handleMiniPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = miniDragRef.current;
+    if (!drag) return;
+    const dx = e.clientX - drag.pointerX;
+    const dy = e.clientY - drag.pointerY;
+    if (!drag.moved && Math.hypot(dx, dy) > 6) {
+      drag.moved = true;
+    }
+    if (!drag.moved) return;
+
+    const cardRect = miniCardRef.current?.getBoundingClientRect();
+    const cardW = cardRect?.width ?? 220;
+    const cardH = cardRect?.height ?? 56;
+    const vw = typeof window !== "undefined" ? window.innerWidth : 390;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 844;
+
+    const minX = Math.min(0, -(vw - cardW - 24));
+    const maxX = 4;
+    // Keep below the 60px top chat header so header/profile/back button stay unobstructed
+    const minY = Math.min(0, -(vh - cardH - 150));
+    const maxY = 56;
+
+    setMiniPos({
+      x: Math.max(minX, Math.min(maxX, drag.originX + dx)),
+      y: Math.max(minY, Math.min(maxY, drag.originY + dy)),
+    });
+  };
+
+  const handleMiniPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = miniDragRef.current;
+    if (!drag) return;
+    if (drag.moved) {
+      suppressMiniClickRef.current = true;
+      window.setTimeout(() => {
+        suppressMiniClickRef.current = false;
+      }, 60);
+    }
+    if (e.currentTarget.hasPointerCapture(drag.pointerId)) {
+      e.currentTarget.releasePointerCapture(drag.pointerId);
+    }
+    miniDragRef.current = null;
+  };
+
+  const handleMiniExpandClick = () => {
+    if (suppressMiniClickRef.current) return;
+    onExpand();
+  };
+
   if (isMinimized) {
     if (isVideoMode) {
-      // Floating Corner PiP Video Card (non-blocking, tap to expand)
+      // Draggable Floating Corner PiP Video Card (bottom-right above composer, never blocks top header)
       return (
-        <div className="fixed bottom-20 right-3 md:bottom-6 md:right-6 z-[70] w-36 sm:w-44 aspect-[3/4] rounded-2xl overflow-hidden shadow-2xl ring-2 ring-[#25d366]/70 bg-[#161717] animate-fade-in">
+        <div
+          ref={miniCardRef}
+          onPointerDown={handleMiniPointerDown}
+          onPointerMove={handleMiniPointerMove}
+          onPointerUp={handleMiniPointerUp}
+          onPointerCancel={handleMiniPointerUp}
+          style={{
+            transform: `translate3d(${miniPos.x}px, ${miniPos.y}px, 0)`,
+          }}
+          className="fixed bottom-20 right-3 z-40 w-32 sm:w-40 aspect-[3/4] rounded-2xl overflow-hidden shadow-2xl ring-2 ring-[#25d366]/70 bg-[#161717] touch-none select-none cursor-grab active:cursor-grabbing animate-fade-in"
+        >
           <button
             type="button"
-            onClick={onExpand}
+            onClick={handleMiniExpandClick}
             aria-label="Aramayı büyüt"
             className="block w-full h-full text-left focus:outline-none"
           >
             <VideoTile
               stream={remoteStream}
+              muted
               showVideo
-              audioOutputId={selectedAudioOutputId}
-              volume={remoteVolume}
               fallbackName={peerName}
               fallbackPhoto={peerPhoto}
               compact
@@ -155,9 +229,10 @@ export function ActiveCallOverlay({
           <div className="absolute bottom-2 inset-x-2 flex items-center justify-between gap-1">
             <button
               type="button"
+              data-mini-control="true"
               onClick={toggleMute}
               aria-label={isMuted ? "Mikrofonu aç" : "Mikrofonu kapat"}
-              className={`w-8 h-8 rounded-full flex items-center justify-center backdrop-blur-md transition-colors ${
+              className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center backdrop-blur-md transition-colors ${
                 isMuted
                   ? "bg-white text-[#0d1111]"
                   : "bg-black/60 text-white hover:bg-black/80"
@@ -172,18 +247,20 @@ export function ActiveCallOverlay({
 
             <button
               type="button"
+              data-mini-control="true"
               onClick={onExpand}
               aria-label="Tam ekrana dön"
-              className="w-8 h-8 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center backdrop-blur-md"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center backdrop-blur-md"
             >
               <Maximize2 className="w-3.5 h-3.5" />
             </button>
 
             <button
               type="button"
+              data-mini-control="true"
               onClick={() => void endCall()}
               aria-label="Aramayı sonlandır"
-              className="w-8 h-8 rounded-full bg-rose-500 hover:bg-rose-600 text-white flex items-center justify-center shadow-md"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-rose-500 hover:bg-rose-600 text-white flex items-center justify-center shadow-md"
             >
               <PhoneOff className="w-3.5 h-3.5" />
             </button>
@@ -192,65 +269,74 @@ export function ActiveCallOverlay({
       );
     }
 
-    // Floating Emerald Mini Audio Bar (non-blocking at top)
+    // Draggable Compact Floating Emerald Audio Pill (bottom-right above composer, never blocks top header)
     return (
-      <div className="fixed top-2.5 left-1/2 -translate-x-1/2 sm:left-auto sm:translate-x-0 sm:right-4 z-[70] w-[calc(100%-1.5rem)] max-w-sm rounded-full bg-[#103529]/95 border border-[#1f5c47] backdrop-blur-xl shadow-2xl px-3.5 py-2 flex items-center justify-between gap-3 animate-fade-in">
-        {remoteStream ? (
-          <audio ref={miniAudioRef} autoPlay playsInline className="hidden" />
-        ) : null}
-
+      <div
+        ref={miniCardRef}
+        onPointerDown={handleMiniPointerDown}
+        onPointerMove={handleMiniPointerMove}
+        onPointerUp={handleMiniPointerUp}
+        onPointerCancel={handleMiniPointerUp}
+        style={{
+          transform: `translate3d(${miniPos.x}px, ${miniPos.y}px, 0)`,
+        }}
+        className="fixed bottom-20 right-3 z-40 max-w-[calc(100vw-1.5rem)] rounded-full bg-[#103529]/95 border border-[#1f5c47] backdrop-blur-xl shadow-2xl px-3 py-1.5 flex items-center gap-2 touch-none select-none cursor-grab active:cursor-grabbing animate-fade-in"
+      >
         <button
           type="button"
-          onClick={onExpand}
-          className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+          onClick={handleMiniExpandClick}
+          className="flex items-center gap-2 min-w-0 text-left focus:outline-none"
         >
-          <span className="w-2.5 h-2.5 rounded-full bg-[#25d366] animate-pulse shrink-0" />
-          <div className="min-w-0">
-            <p className="text-xs font-semibold text-[#e9edef] truncate">
+          <span className="w-2 h-2 rounded-full bg-[#25d366] animate-pulse shrink-0" />
+          <div className="min-w-0 max-w-[110px] sm:max-w-[140px]">
+            <p className="text-xs font-semibold text-[#e9edef] truncate leading-tight">
               {peerName}
             </p>
-            <p className="text-[11px] font-mono text-[#25d366] truncate">
+            <p className="text-[10px] font-mono text-[#25d366] truncate leading-tight">
               {statusDisplay}
             </p>
           </div>
         </button>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
+            data-mini-control="true"
             onClick={toggleMute}
             aria-label={isMuted ? "Mikrofonu aç" : "Mikrofonu kapat"}
-            className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
+            className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors ${
               isMuted
                 ? "bg-white text-[#0d1111]"
                 : "bg-[#144d37] hover:bg-[#195f44] text-[#e9edef]"
             }`}
           >
             {isMuted ? (
-              <MicOff className="w-4 h-4" />
+              <MicOff className="w-3.5 h-3.5" />
             ) : (
-              <Mic className="w-4 h-4" />
+              <Mic className="w-3.5 h-3.5" />
             )}
           </button>
 
           <button
             type="button"
+            data-mini-control="true"
             onClick={onExpand}
             aria-label="Aramayı büyüt"
             title="Arama ekranını aç"
-            className="w-8 h-8 rounded-full bg-[#144d37] hover:bg-[#195f44] text-[#e9edef] flex items-center justify-center transition-colors"
+            className="w-7 h-7 rounded-full bg-[#144d37] hover:bg-[#195f44] text-[#e9edef] flex items-center justify-center transition-colors"
           >
-            <Maximize2 className="w-4 h-4" />
+            <Maximize2 className="w-3.5 h-3.5" />
           </button>
 
           <button
             type="button"
+            data-mini-control="true"
             onClick={() => void endCall()}
             aria-label="Aramayı sonlandır"
             title="Aramayı sonlandır"
-            className="w-8 h-8 rounded-full bg-rose-500 hover:bg-rose-600 text-white flex items-center justify-center transition-colors"
+            className="w-7 h-7 rounded-full bg-rose-500 hover:bg-rose-600 text-white flex items-center justify-center transition-colors"
           >
-            <PhoneOff className="w-4 h-4" />
+            <PhoneOff className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
@@ -288,9 +374,8 @@ export function ActiveCallOverlay({
       <div className="relative flex-1 overflow-hidden">
         <VideoTile
           stream={remoteStream}
+          muted
           showVideo={isVideoMode}
-          audioOutputId={selectedAudioOutputId}
-          volume={remoteVolume}
           showAudioWave={isLiveConnected || activeCall.status === "ringing"}
           fallbackName={peerName}
           fallbackPhoto={peerPhoto}

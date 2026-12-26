@@ -301,22 +301,44 @@ export default function ChatRoomPage() {
     async (
       file: File,
       caption: string,
-      onStatus: (status: {
-        stage: "compressing" | "uploading";
-        progress: number;
-      }) => void
+      onProgress: (items: UploadProgressItem[]) => void
     ) => {
       if (!user || !chat) return;
+      const itemId = `vid_${file.name}`;
+      onProgress([
+        {
+          id: itemId,
+          fileName: file.name,
+          progress: 0,
+          previewUrl: "",
+          statusText: "Video hazırlanıyor...",
+        },
+      ]);
+
       const uploaded = await uploadChatVideo({
         chatId: chat.id,
         file,
         caption,
-        onStatus,
+        onStage: (stage, pct) => {
+          onProgress([
+            {
+              id: itemId,
+              fileName: file.name,
+              progress: pct,
+              previewUrl: "",
+              statusText:
+                stage === "compressing"
+                  ? `Video sıkıştırılıyor... %${pct}`
+                  : `Video yükleniyor... %${pct}`,
+            },
+          ]);
+        },
       });
+
       await sendVideoMessage({
         chatId: chat.id,
         senderId: user.uid,
-        media: uploaded,
+        media: [uploaded],
         caption,
         participantIds: chat.participantIds,
         replyTo: replyTo ?? undefined,

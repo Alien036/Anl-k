@@ -549,7 +549,7 @@ export async function sendImageMessage(params: {
 export async function sendVideoMessage(params: {
   chatId: string;
   senderId: string;
-  media: MediaAttachment;
+  media: MediaAttachment[];
   caption?: string;
   participantIds: string[];
   replyTo?: MessageReplyRef;
@@ -563,7 +563,15 @@ export async function sendVideoMessage(params: {
     ? await encryptText(chatId, cleanCaption)
     : undefined;
   const previewEncrypted = await encryptText(chatId, previewLabel);
-  const sanitizedMedia = stripUndefined({ ...media, type: "video" as const });
+
+  const sanitizedMedia: MediaAttachment[] = media.map((item) =>
+    stripUndefined({
+      ...item,
+      type: "video" as const,
+      sizeBytes: item.sizeBytes ?? item.size,
+      ...(cleanCaption && !item.caption ? { caption: cleanCaption } : {}),
+    })
+  );
 
   if (isDemoMode) {
     const msg: ChatMessage = {
@@ -573,7 +581,7 @@ export async function sendVideoMessage(params: {
       type: "video",
       ...(cleanCaption ? { text: cleanCaption } : {}),
       ...(encrypted ? { encrypted } : {}),
-      media: [sanitizedMedia],
+      media: sanitizedMedia,
       ...(replyTo ? { replyTo } : {}),
       reactions: {},
       readBy: { [senderId]: now },
@@ -611,7 +619,7 @@ export async function sendVideoMessage(params: {
     senderId,
     type: "video",
     ...(encrypted ? { encrypted } : {}),
-    media: [sanitizedMedia],
+    media: sanitizedMedia,
     ...(replyTo ? { replyTo } : {}),
     reactions: {},
     readBy: { [senderId]: now },

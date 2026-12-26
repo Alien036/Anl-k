@@ -31,7 +31,11 @@ import {
 } from "@/services/groupService";
 import { searchUsers } from "@/services/authService";
 import { uploadAvatarBlob } from "@/services/mediaService";
-import { optimizeCloudinaryUrl, validateImageFile } from "@/lib/cloudinary";
+import {
+  getCloudinaryVideoPosterUrl,
+  optimizeCloudinaryUrl,
+  validateImageFile,
+} from "@/lib/cloudinary";
 import type { CompressedImageResult } from "@/lib/imageCompress";
 import type { ChatSummary, MediaAttachment, UserProfile } from "@/types/chat";
 
@@ -173,49 +177,51 @@ export function ChatProfileSheet({
               <div className="py-14 text-center space-y-2">
                 <ImageIcon className="w-8 h-8 text-zinc-600 mx-auto" />
                 <p className="text-sm text-zinc-400">
-                  Bu sohbette henüz paylaşılan fotoğraf yok.
+                  Bu sohbette henüz paylaşılan fotoğraf veya video yok.
                 </p>
               </div>
             ) : (
               <div className="grid grid-cols-3 gap-2">
-                {sharedMedia.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenMedia(m.id);
-                    }}
-                    className="relative aspect-square rounded-xl overflow-hidden bg-zinc-950 ring-1 ring-white/10 hover:opacity-90 transition-opacity"
-                  >
-                    {m.type === "video" ? (
-                      <>
-                        {m.thumbnailUrl || m.thumbDataUrl ? (
-                          <img
-                            src={m.thumbnailUrl || m.thumbDataUrl}
-                            alt={m.caption || "Video"}
-                            className="w-full h-full object-cover"
-                            loading="lazy"
-                          />
-                        ) : (
-                          <div className="w-full h-full bg-[#161717]" />
-                        )}
-                        <span className="absolute inset-0 bg-black/35 flex items-center justify-center">
-                          <span className="w-8 h-8 rounded-full bg-[#25d366] text-[#111b21] flex items-center justify-center">
-                            <Play className="w-4 h-4 fill-current translate-x-[1px]" />
+                {sharedMedia.map((m) => {
+                  const isVideo =
+                    m.type === "video" || m.mimeType?.startsWith("video/");
+                  const thumbSrc = isVideo
+                    ? m.thumbnailUrl ||
+                      m.thumbDataUrl ||
+                      getCloudinaryVideoPosterUrl(m.url)
+                    : optimizeCloudinaryUrl(m.url, { width: 400, crop: "fill" });
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenMedia(m.id);
+                      }}
+                      className="relative aspect-square rounded-xl overflow-hidden bg-zinc-950 ring-1 ring-white/10 hover:opacity-90 transition-opacity"
+                    >
+                      {thumbSrc ? (
+                        <img
+                          src={thumbSrc}
+                          alt={m.caption || "Medya"}
+                          className="w-full h-full object-cover"
+                          loading="lazy"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center bg-zinc-900">
+                          <Video className="w-6 h-6 text-zinc-500" />
+                        </div>
+                      )}
+                      {isVideo ? (
+                        <span className="absolute inset-0 bg-black/25 flex items-center justify-center">
+                          <span className="w-8 h-8 rounded-full bg-black/70 text-white flex items-center justify-center">
+                            <Play className="w-3.5 h-3.5 fill-white translate-x-0.5" />
                           </span>
                         </span>
-                      </>
-                    ) : (
-                      <img
-                        src={optimizeCloudinaryUrl(m.url, { width: 400, crop: "fill" })}
-                        alt={m.caption || "Medya"}
-                        className="w-full h-full object-cover"
-                        loading="lazy"
-                      />
-                    )}
-                  </button>
-                ))}
+                      ) : null}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>

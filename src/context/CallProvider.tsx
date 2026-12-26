@@ -6,6 +6,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { AlertCircle, X } from "lucide-react";
@@ -31,11 +32,171 @@ export function CallProvider({
 }) {
   const webrtc = useWebRTC(user);
   const [isMinimized, setMinimized] = useState(false);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
+  const endCallRef = useRef(webrtc.endCall);
+  const toggleMuteRef = useRef(webrtc.toggleMute);
+  const remoteStreamRef = useRef(webrtc.remoteStream);
+
+  endCallRef.current = webrtc.endCall;
+  toggleMuteRef.current = webrtc.toggleMute;
+  remoteStreamRef.current = webrtc.remoteStream;
 
   // Reset minimized state whenever a new call starts or when no call is active
   const activeCallId = webrtc.activeCall?.id ?? null;
   useEffect(() => {
     setMinimized(false);
+  }, [activeCallId]);
+
+  // Persistent remote audio binding at CallProvider root so audio never unmounts on minimize or route change
+  useEffect(() => {
+    const el = remoteAudioRef.current;
+    if (!el) return;
+    if (!webrtc.remoteStream) {
+      el.srcObject = null;
+      return;
+    }
+    if (el.srcObject !== webrtc.remoteStream) {
+      el.srcObject = webrtc.remoteStream;
+    }
+    el.volume = Math.max(0, Math.min(1, webrtc.remoteVolume));
+    if (
+      webrtc.selectedAudioOutputId &&
+      typeof el.setSinkId === "function"
+    ) {
+      void el.setSinkId(webrtc.selectedAudioOutputId).catch(() => {});
+    }
+    void el.play().catch(() => {});
+  }, [
+    webrtc.remoteStream,
+    webrtc.remoteVolume,
+    webrtc.selectedAudioOutputId,
+  ]);
+
+  const activeCall = webrtc.activeCall;
+  const activePeerName = activeCall
+    ? activeCall.callerId === user?.uid
+      ? activeCall.calleeName
+      : activeCall.callerName
+    : null;
+
+  // Media Session API: keeps background audio process alive on Android Chrome / PWA
+  useEffect(() => {
+    if (
+      typeof navigator === "undefined" ||
+      !("mediaSession" in navigator) ||
+      !activeCallId
+    ) {
+      return;
+    }
+
+    const ms = navigator.mediaSession;
+    const setActionSafe = (
+      action: MediaSessionAction,
+      handler: MediaSessionActionHandler | null
+    ) => {
+      try {
+        ms.setActionHandler(action, handler);
+      } catch {
+        // Some browsers do not support every MediaSessionAction (e.g. "hangup")
+      }
+    };
+
+    try {
+      if (typeof MediaMetadata !== "undefined") {
+        ms.metadata = new MediaMetadata({
+          title: activePeerName || "Anlık Arama",
+          artist: "Anlık Arama",
+          artwork: [
+            {
+              src: "/icons/icon-192.png",
+              sizes: "192x192",
+              type: "image/png",
+            },
+            {
+              src: "/icons/icon-512.png",
+              sizes: "512x512",
+              type: "image/png",
+            },
+          ],
+        });
+      }
+      ms.playbackState = "playing";
+    } catch {
+      // Ignore MediaMetadata errors in restricted contexts
+    }
+
+    setActionSafe("hangup" as MediaSessionAction, () => {
+      void endCallRef.current();
+    });
+    setActionSafe("pause", () => {
+      toggleMuteRef.current();
+    });
+    setActionSafe("play", () => {
+      void remoteAudioRef.current?.play().catch(() => {});
+    });
+
+    return () => {
+      try {
+        ms.playbackState = "none";
+        ms.metadata = null;
+      } catch {
+        // Ignore cleanup errors
+      }
+      setActionSafe("hangup" as MediaSessionAction, null);
+      setActionSafe("pause", null);
+      setActionSafe("play", null);
+    };
+  }, [activeCallId, activePeerName]);
+
+  // Screen Wake Lock during active call + ensure audio resumes on visibilitychange (never end call on hide/blur)
+  useEffect(() => {
+    if (typeof document === "undefined" || !activeCallId) return;
+
+    let cancelled = false;
+    let wakeLock: WakeLockSentinel | null = null;
+
+    const requestWakeLock = async () => {
+      if (
+        cancelled ||
+        typeof navigator === "undefined" ||
+        !("wakeLock" in navigator) ||
+        document.visibilityState !== "visible"
+      ) {
+        return;
+      }
+      try {
+        wakeLock = await navigator.wakeLock.request("screen");
+        wakeLock.addEventListener("release", () => {
+          wakeLock = null;
+        });
+      } catch {
+        // Wake Lock may be rejected due to low battery or browser policy
+      }
+    };
+
+    void requestWakeLock();
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        if (remoteStreamRef.current) {
+          void remoteAudioRef.current?.play().catch(() => {});
+        }
+        if (!wakeLock) {
+          void requestWakeLock();
+        }
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      if (wakeLock) {
+        void wakeLock.release().catch(() => {});
+        wakeLock = null;
+      }
+    };
   }, [activeCallId]);
 
   const toggleMinimized = useCallback(() => {
@@ -54,6 +215,14 @@ export function CallProvider({
 
   return (
     <CallContext.Provider value={value}>
+      {/* Persistent remote audio element mounted at CallProvider root */}
+      <audio
+        ref={remoteAudioRef}
+        autoPlay
+        playsInline
+        className="hidden"
+      />
+
       {children}
 
       {/* Global Call Error Toast (e.g., mic/camera permission or HTTPS error) */}

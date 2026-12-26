@@ -71,8 +71,8 @@ export interface MediaAttachment {
   id: string;
   type?: "image" | "video";
   url: string;
-  thumbDataUrl?: string;
   thumbnailUrl?: string;
+  thumbDataUrl?: string;
   width?: number;
   height?: number;
   mimeType: string;
@@ -189,6 +189,6 @@ export interface UploadProgressItem {
   id: string;
   fileName: string;
   progress: number; // 0-100
-  stage?: "compressing" | "uploading";
   previewUrl: string;
+  statusText?: string;
 }

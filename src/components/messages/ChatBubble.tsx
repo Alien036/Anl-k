@@ -5,6 +5,7 @@ import {
   Check,
   CheckCheck,
   ChevronDown,
+  Maximize2,
   Phone,
   PhoneMissed,
   Play,
@@ -13,11 +14,15 @@ import {
 } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import {
-  formatFileSize,
+  getCloudinaryVideoPosterUrl,
   optimizeCloudinaryUrl,
   optimizeCloudinaryVideoUrl,
 } from "@/lib/cloudinary";
-import { formatDuration, formatMessageTime } from "@/lib/formatTime";
+import {
+  formatDuration,
+  formatFileSize,
+} from "@/components/messages/MediaPreviewModal";
+import { formatMessageTime } from "@/lib/formatTime";
 import type { ThemePreset } from "@/lib/themes";
 import type { ChatMessage, MediaAttachment, UserProfile } from "@/types/chat";
 
@@ -58,23 +63,41 @@ function ProgressivePhoto({ item, onClick }: ProgressivePhotoProps) {
   );
 }
 
-function VideoAttachmentCard({ item }: { item: MediaAttachment }) {
+interface InlineVideoPlayerProps {
+  item: MediaAttachment;
+  onOpenLightbox: () => void;
+}
+
+function InlineVideoPlayer({ item, onOpenLightbox }: InlineVideoPlayerProps) {
   const [playing, setPlaying] = useState(false);
-  const poster = item.thumbnailUrl || item.thumbDataUrl;
-  const optimizedVideoSrc = optimizeCloudinaryVideoUrl(item.url);
+  const posterUrl =
+    item.thumbnailUrl ||
+    item.thumbDataUrl ||
+    getCloudinaryVideoPosterUrl(item.url);
+  const streamUrl = optimizeCloudinaryVideoUrl(item.url);
+  const sizeBytes = item.sizeBytes ?? item.size;
 
   if (playing) {
     return (
-      <div className="relative w-full min-w-[240px] max-w-[340px] overflow-hidden rounded-lg bg-black">
+      <div className="relative w-full overflow-hidden rounded-lg bg-black">
         <video
-          src={optimizedVideoSrc}
-          poster={poster}
+          src={streamUrl}
+          poster={posterUrl}
           controls
-          autoPlay
           playsInline
+          autoPlay
           preload="metadata"
           className="w-full max-h-80 rounded-lg bg-black"
         />
+        <button
+          type="button"
+          onClick={onOpenLightbox}
+          aria-label="Tam ekran aç"
+          title="Tam ekran aç"
+          className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/65 hover:bg-black/85 text-white flex items-center justify-center transition-colors"
+        >
+          <Maximize2 className="w-3.5 h-3.5" />
+        </button>
       </div>
     );
   }
@@ -83,35 +106,39 @@ function VideoAttachmentCard({ item }: { item: MediaAttachment }) {
     <button
       type="button"
       onClick={() => setPlaying(true)}
-      className="relative block w-full min-w-[230px] max-w-[340px] aspect-video overflow-hidden rounded-lg bg-[#0d1111] group/vid focus:outline-none"
+      className="relative block w-full overflow-hidden rounded-lg bg-[#0d1111] group/video focus:outline-none min-h-[160px]"
     >
-      {poster ? (
+      {posterUrl ? (
         <img
-          src={poster}
+          src={posterUrl}
           alt={item.caption || "Video önizleme"}
           loading="lazy"
-          className="w-full h-full object-cover transition-transform duration-300 group-hover/vid:scale-[1.02]"
+          className="w-full max-h-72 object-cover transition-transform duration-300 group-hover/video:scale-[1.015]"
         />
       ) : (
-        <div className="w-full h-full flex items-center justify-center bg-[#161717]" />
+        <div className="w-full h-44 bg-[#111515] flex items-center justify-center">
+          <Video className="w-10 h-10 text-[#667781]" />
+        </div>
       )}
-      <div className="absolute inset-0 bg-black/35 group-hover/vid:bg-black/25 transition-colors flex items-center justify-center">
-        <span className="w-12 h-12 rounded-full bg-[#25d366]/95 text-[#111b21] flex items-center justify-center shadow-xl transition-transform group-hover/vid:scale-105">
-          <Play className="w-5 h-5 fill-current translate-x-[1px]" />
+
+      {/* Dark scrim + centered play button */}
+      <div className="absolute inset-0 bg-black/30 group-hover/video:bg-black/40 transition-colors flex items-center justify-center">
+        <span className="w-14 h-14 rounded-full bg-black/70 border border-white/25 text-white flex items-center justify-center shadow-xl group-hover/video:scale-105 transition-transform">
+          <Play className="w-6 h-6 fill-white translate-x-0.5" />
         </span>
       </div>
-      <div className="absolute bottom-2 left-2 flex items-center gap-1.5">
-        {typeof item.durationSec === "number" && item.durationSec > 0 ? (
-          <span className="px-2 py-0.5 rounded-md bg-black/70 backdrop-blur-sm text-[10.5px] font-mono text-white">
-            {formatDuration(item.durationSec)}
-          </span>
-        ) : null}
-        {(item.sizeBytes || item.size) ? (
-          <span className="px-2 py-0.5 rounded-md bg-black/70 backdrop-blur-sm text-[10.5px] text-zinc-200">
-            {formatFileSize(item.sizeBytes || item.size)}
-          </span>
-        ) : null}
-      </div>
+
+      {/* Bottom-left duration & size badge */}
+      {(item.durationSec || sizeBytes) ? (
+        <div className="absolute bottom-2 left-2 flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-black/70 text-[11px] font-medium text-white backdrop-blur-sm">
+          <Video className="w-3 h-3 text-[#25d366]" />
+          {item.durationSec ? (
+            <span>{formatDuration(item.durationSec)}</span>
+          ) : null}
+          {item.durationSec && sizeBytes ? <span>•</span> : null}
+          {sizeBytes ? <span>{formatFileSize(sizeBytes)}</span> : null}
+        </div>
+      ) : null}
     </button>
   );
 }
@@ -399,17 +426,25 @@ export const ChatBubble = memo(function ChatBubble({
                     : "grid-cols-2 min-w-[240px]"
                 }`}
               >
-                {message.media.map((item) =>
-                  item.type === "video" ? (
-                    <VideoAttachmentCard key={item.id} item={item} />
+                {message.media.map((item) => {
+                  const isVideoItem =
+                    item.type === "video" ||
+                    message.type === "video" ||
+                    item.mimeType?.startsWith("video/");
+                  return isVideoItem ? (
+                    <InlineVideoPlayer
+                      key={item.id}
+                      item={item}
+                      onOpenLightbox={() => onOpenMedia(item.id)}
+                    />
                   ) : (
                     <ProgressivePhoto
                       key={item.id}
                       item={item}
                       onClick={() => onOpenMedia(item.id)}
                     />
-                  )
-                )}
+                  );
+                })}
               </div>
             ) : null}
 

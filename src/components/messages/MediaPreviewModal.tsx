@@ -5,187 +5,203 @@ import {
   Clock,
   Film,
   HardDrive,
+  Image as ImageIcon,
   Loader2,
   SendHorizontal,
-  Sparkles,
-  Trash2,
   X,
 } from "lucide-react";
-import { formatFileSize } from "@/lib/cloudinary";
-import { formatDuration } from "@/lib/formatTime";
 import { VIDEO_COMPRESS_THRESHOLD_BYTES } from "@/lib/videoCompress";
+import type { UploadProgressItem } from "@/types/chat";
 
-export interface LocalPreviewItem {
+export interface PendingMediaItem {
   id: string;
   kind: "image" | "video";
   file: File;
-  objectUrl: string;
-  durationSec?: number;
+  previewUrl: string;
+}
+
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "0:00";
+  const total = Math.round(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
 }
 
 interface MediaPreviewModalProps {
-  items: LocalPreviewItem[];
+  items: PendingMediaItem[];
+  caption: string;
+  onCaptionChange: (value: string) => void;
   sending: boolean;
-  statusLabel: string | null;
-  progress: number;
+  uploads: UploadProgressItem[];
   error: string | null;
   onRemoveItem: (id: string) => void;
   onCancel: () => void;
-  onSend: (caption: string) => Promise<void>;
+  onSend: () => void;
 }
 
 export function MediaPreviewModal({
   items,
+  caption,
+  onCaptionChange,
   sending,
-  statusLabel,
-  progress,
+  uploads,
   error,
   onRemoveItem,
   onCancel,
   onSend,
 }: MediaPreviewModalProps) {
-  const [activeIdx, setActiveIdx] = useState(0);
-  const [caption, setCaption] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [videoDuration, setVideoDuration] = useState<number | null>(null);
 
   useEffect(() => {
-    if (activeIdx >= items.length) {
-      setActiveIdx(Math.max(0, items.length - 1));
+    if (activeIndex >= items.length) {
+      setActiveIndex(Math.max(0, items.length - 1));
     }
-  }, [activeIdx, items.length]);
+  }, [activeIndex, items.length]);
+
+  const activeItem = items[activeIndex] ?? items[0];
 
   useEffect(() => {
-    if (items.length === 0) {
-      setCaption("");
-      setActiveIdx(0);
-    }
-  }, [items.length]);
+    setVideoDuration(null);
+  }, [activeItem?.id]);
 
   useEffect(() => {
     if (items.length === 0) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !sending) onCancel();
+      if (e.key === "Escape" && !sending) {
+        onCancel();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [items.length, onCancel, sending]);
 
-  if (items.length === 0) return null;
+  if (items.length === 0 || !activeItem) return null;
 
-  const current = items[activeIdx] ?? items[0];
-  const isVideo = current.kind === "video";
-  const willCompressVideo =
-    isVideo && current.file.size > VIDEO_COMPRESS_THRESHOLD_BYTES;
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (sending) return;
-    void onSend(caption);
-  };
+  const isVideo = activeItem.kind === "video";
+  const willCompress =
+    isVideo && activeItem.file.size > VIDEO_COMPRESS_THRESHOLD_BYTES;
 
   return (
     <div
-      className="fixed inset-0 z-[85] flex items-end sm:items-center justify-center bg-black/85 backdrop-blur-md p-0 sm:p-4 animate-fade-in"
+      className="fixed inset-0 z-[85] flex flex-col bg-black/95 backdrop-blur-xl animate-fade-in"
       role="dialog"
       aria-modal="true"
+      aria-label="Gönderim Önizlemesi"
     >
-      <div className="w-full sm:max-w-xl max-h-[94dvh] flex flex-col bg-[#161717] border-t sm:border border-[#262727] rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden safe-bottom">
-        {/* Modal Header */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-[#262727] shrink-0">
+      {/* Top Bar */}
+      <div className="flex items-center justify-between gap-3 px-4 py-3 safe-top bg-[#161717]/90 border-b border-[#262727] shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="w-8 h-8 rounded-full bg-[#222525] text-[#25d366] flex items-center justify-center shrink-0">
+            {isVideo ? (
+              <Film className="w-4 h-4" />
+            ) : (
+              <ImageIcon className="w-4 h-4" />
+            )}
+          </span>
           <div className="min-w-0">
-            <h3 className="text-sm font-semibold text-[#e9edef] flex items-center gap-2">
-              {isVideo ? (
-                <Film className="w-4 h-4 text-[#25d366]" />
-              ) : null}
-              <span>
-                {isVideo
-                  ? "Video Önizleme"
-                  : items.length > 1
-                    ? `${items.length} Fotoğraf Önizleme`
-                    : "Fotoğraf Önizleme"}
-              </span>
-            </h3>
-            <div className="flex flex-wrap items-center gap-2.5 mt-0.5 text-[11px] text-[#8696a0]">
+            <p className="text-sm font-semibold text-[#e9edef] truncate">
+              {isVideo
+                ? "Video Önizleme"
+                : items.length > 1
+                  ? `Fotoğraf Önizleme (${activeIndex + 1}/${items.length})`
+                  : "Fotoğraf Önizleme"}
+            </p>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[#8696a0]">
               <span className="inline-flex items-center gap-1">
                 <HardDrive className="w-3 h-3" />
-                {formatFileSize(current.file.size)}
+                {formatFileSize(activeItem.file.size)}
               </span>
-              {isVideo && typeof current.durationSec === "number" && current.durationSec > 0 ? (
+              {isVideo && videoDuration !== null ? (
                 <span className="inline-flex items-center gap-1">
                   <Clock className="w-3 h-3" />
-                  {formatDuration(current.durationSec)}
+                  {formatDuration(videoDuration)}
                 </span>
               ) : null}
-              {willCompressVideo ? (
-                <span className="inline-flex items-center gap-1 text-[#25d366]">
-                  <Sparkles className="w-3 h-3" />
-                  Gönderilirken 720p optimize edilecek
+              {willCompress ? (
+                <span className="text-[#25d366]">
+                  Gönderilirken sıkıştırılacak
                 </span>
               ) : null}
             </div>
           </div>
-
-          <button
-            type="button"
-            disabled={sending}
-            onClick={onCancel}
-            aria-label="İptal"
-            className="p-2 rounded-full text-[#8696a0] hover:text-[#e9edef] hover:bg-[#222525] disabled:opacity-40"
-          >
-            <X className="w-5 h-5" />
-          </button>
         </div>
 
-        {/* Local Device Media Preview Stage */}
-        <div className="relative flex-1 min-h-[220px] max-h-[55dvh] bg-[#0d1111] flex items-center justify-center overflow-hidden p-3">
-          {isVideo ? (
-            <video
-              key={current.id}
-              src={current.objectUrl}
-              controls
-              playsInline
-              preload="metadata"
-              className="max-h-[50dvh] max-w-full rounded-xl bg-black"
-            />
-          ) : (
-            <img
-              src={current.objectUrl}
-              alt={current.file.name}
-              className="max-h-[50dvh] max-w-full object-contain rounded-xl"
-            />
-          )}
-        </div>
+        <button
+          type="button"
+          onClick={onCancel}
+          disabled={sending}
+          aria-label="İptal"
+          className="p-2 rounded-full text-[#aebac1] hover:text-white hover:bg-white/10 disabled:opacity-40 transition-colors"
+        >
+          <X className="w-5 h-5" />
+        </button>
+      </div>
 
-        {/* Multi-photo thumbnail strip */}
+      {/* Main Media Preview Area */}
+      <div className="flex-1 flex items-center justify-center overflow-hidden p-4 sm:p-6 min-h-0">
+        {isVideo ? (
+          <video
+            key={activeItem.id}
+            src={activeItem.previewUrl}
+            controls
+            playsInline
+            preload="metadata"
+            onLoadedMetadata={(e) => {
+              const dur = e.currentTarget.duration;
+              if (Number.isFinite(dur) && dur > 0) {
+                setVideoDuration(dur);
+              }
+            }}
+            className="max-h-full max-w-full rounded-2xl bg-black shadow-2xl ring-1 ring-white/10"
+          />
+        ) : (
+          <img
+            key={activeItem.id}
+            src={activeItem.previewUrl}
+            alt={activeItem.file.name || "Önizleme"}
+            className="max-h-full max-w-full object-contain rounded-2xl shadow-2xl"
+          />
+        )}
+      </div>
+
+      {/* Bottom Controls: Thumbnails (if multiple photos), Progress, Caption, Cancel & Send */}
+      <div className="px-4 py-3.5 safe-bottom bg-[#161717]/95 border-t border-[#262727] space-y-3 shrink-0">
         {items.length > 1 ? (
-          <div className="flex items-center gap-2 px-4 py-2.5 border-t border-[#262727] overflow-x-auto bg-[#121414]">
+          <div className="flex items-center justify-center gap-2 overflow-x-auto pb-1">
             {items.map((item, idx) => (
               <div
                 key={item.id}
-                className={`relative w-14 h-14 rounded-xl overflow-hidden shrink-0 ring-2 transition-all ${
-                  idx === activeIdx
-                    ? "ring-[#25d366]"
-                    : "ring-transparent opacity-70 hover:opacity-100"
+                className={`relative w-14 h-14 rounded-xl overflow-hidden shrink-0 cursor-pointer ring-2 transition-all ${
+                  idx === activeIndex
+                    ? "ring-[#25d366] scale-105"
+                    : "ring-white/15 opacity-70 hover:opacity-100"
                 }`}
+                onClick={() => setActiveIndex(idx)}
               >
-                <button
-                  type="button"
-                  onClick={() => setActiveIdx(idx)}
-                  className="w-full h-full block"
-                >
-                  <img
-                    src={item.objectUrl}
-                    alt={item.file.name}
-                    className="w-full h-full object-cover"
-                  />
-                </button>
+                <img
+                  src={item.previewUrl}
+                  alt="Küçük resim"
+                  className="w-full h-full object-cover"
+                />
                 {!sending ? (
                   <button
                     type="button"
-                    onClick={() => onRemoveItem(item.id)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRemoveItem(item.id);
+                    }}
                     aria-label="Kaldır"
-                    className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-black/75 text-white flex items-center justify-center"
+                    className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/80 text-white flex items-center justify-center"
                   >
-                    <Trash2 className="w-3 h-3" />
+                    <X className="w-2.5 h-2.5" />
                   </button>
                 ) : null}
               </div>
@@ -193,69 +209,84 @@ export function MediaPreviewModal({
           </div>
         ) : null}
 
-        {/* Progress & Error & Caption Form */}
-        <form
-          onSubmit={handleSubmit}
-          className="p-4 space-y-3 border-t border-[#262727] bg-[#161717]"
-        >
-          {sending ? (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-[#e9edef] font-medium flex items-center gap-1.5">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#25d366]" />
-                  <span>{statusLabel || "Hazırlanıyor..."}</span>
-                </span>
-                <span className="font-mono text-[#25d366] font-semibold">
-                  %{progress}
-                </span>
+        {uploads.length > 0 ? (
+          <div className="max-w-2xl mx-auto space-y-1.5">
+            {uploads.map((u) => (
+              <div key={u.id} className="space-y-1">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="text-[#e9edef] font-medium truncate">
+                    {u.statusText || u.fileName}
+                  </span>
+                  <span className="text-[#25d366] font-semibold shrink-0">
+                    %{u.progress}
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-[#222525] overflow-hidden">
+                  <div
+                    className="h-full bg-[#25d366] transition-all duration-150"
+                    style={{ width: `${u.progress}%` }}
+                  />
+                </div>
               </div>
-              <div className="h-2 rounded-full bg-[#222525] overflow-hidden">
-                <div
-                  className="h-full bg-[#25d366] transition-all duration-150"
-                  style={{ width: `${progress}%` }}
-                />
-              </div>
-            </div>
-          ) : null}
+            ))}
+          </div>
+        ) : null}
 
-          {error ? (
-            <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3 py-2">
-              {error}
-            </p>
-          ) : null}
+        {error ? (
+          <div className="max-w-2xl mx-auto px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-300">
+            {error}
+          </div>
+        ) : null}
 
+        <div className="max-w-2xl mx-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
           <input
             type="text"
-            disabled={sending}
             value={caption}
-            onChange={(e) => setCaption(e.target.value)}
-            placeholder="Başlık ekleyin (isteğe bağlı)..."
-            className="w-full px-4 py-2.5 rounded-full bg-[#222525] border border-[#2f3232] focus:border-[#25d366]/70 text-sm text-[#e9edef] placeholder:text-[#8696a0] focus:outline-none disabled:opacity-50"
+            onChange={(e) => onCaptionChange(e.target.value)}
+            disabled={sending}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !sending) {
+                e.preventDefault();
+                onSend();
+              }
+            }}
+            placeholder={
+              isVideo
+                ? "Videoya başlık ekleyin (isteğe bağlı)..."
+                : "Fotoğrafa başlık ekleyin (isteğe bağlı)..."
+            }
+            className="flex-1 px-4 py-2.5 rounded-full bg-[#222525] border border-[#2f3232] focus:border-[#25d366]/70 text-sm text-[#e9edef] placeholder:text-[#8696a0] focus:outline-none disabled:opacity-60"
           />
 
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex items-center justify-end gap-2 shrink-0">
             <button
               type="button"
-              disabled={sending}
               onClick={onCancel}
-              className="px-4 py-2.5 rounded-full bg-[#222525] hover:bg-[#2a2c2c] disabled:opacity-40 text-xs font-semibold text-[#e9edef] transition-colors"
+              disabled={sending}
+              className="px-4 py-2.5 rounded-full bg-[#222525] hover:bg-[#2a2c2c] text-sm font-medium text-[#e9edef] disabled:opacity-50 transition-colors"
             >
               İptal
             </button>
             <button
-              type="submit"
+              type="button"
+              onClick={onSend}
               disabled={sending}
-              className="px-5 py-2.5 rounded-full bg-[#25d366] hover:bg-[#20bd5a] disabled:opacity-60 text-xs font-bold text-[#111b21] flex items-center gap-1.5 transition-colors"
+              className="px-5 py-2.5 rounded-full bg-[#25d366] hover:bg-[#20bd5a] disabled:bg-[#1a5c35] disabled:text-[#aebac1] text-sm font-semibold text-[#111b21] flex items-center justify-center gap-2 transition-colors"
             >
               {sending ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Gönderiliyor...</span>
+                </>
               ) : (
-                <SendHorizontal className="w-4 h-4" />
+                <>
+                  <span>Gönder</span>
+                  <SendHorizontal className="w-4 h-4" strokeWidth={2.3} />
+                </>
               )}
-              <span>{sending ? "Gönderiliyor..." : "Gönder"}</span>
             </button>
           </div>
-        </form>
+        </div>
       </div>
     </div>
   );
