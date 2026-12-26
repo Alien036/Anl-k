@@ -7,12 +7,17 @@ import {
   ChevronDown,
   Phone,
   PhoneMissed,
+  Play,
   SmilePlus,
   Video,
 } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
-import { optimizeCloudinaryUrl } from "@/lib/cloudinary";
-import { formatMessageTime } from "@/lib/formatTime";
+import {
+  formatFileSize,
+  optimizeCloudinaryUrl,
+  optimizeCloudinaryVideoUrl,
+} from "@/lib/cloudinary";
+import { formatDuration, formatMessageTime } from "@/lib/formatTime";
 import type { ThemePreset } from "@/lib/themes";
 import type { ChatMessage, MediaAttachment, UserProfile } from "@/types/chat";
 
@@ -49,6 +54,64 @@ function ProgressivePhoto({ item, onClick }: ProgressivePhotoProps) {
           loaded ? "opacity-100 blur-0" : "opacity-0"
         }`}
       />
+    </button>
+  );
+}
+
+function VideoAttachmentCard({ item }: { item: MediaAttachment }) {
+  const [playing, setPlaying] = useState(false);
+  const poster = item.thumbnailUrl || item.thumbDataUrl;
+  const optimizedVideoSrc = optimizeCloudinaryVideoUrl(item.url);
+
+  if (playing) {
+    return (
+      <div className="relative w-full min-w-[240px] max-w-[340px] overflow-hidden rounded-lg bg-black">
+        <video
+          src={optimizedVideoSrc}
+          poster={poster}
+          controls
+          autoPlay
+          playsInline
+          preload="metadata"
+          className="w-full max-h-80 rounded-lg bg-black"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => setPlaying(true)}
+      className="relative block w-full min-w-[230px] max-w-[340px] aspect-video overflow-hidden rounded-lg bg-[#0d1111] group/vid focus:outline-none"
+    >
+      {poster ? (
+        <img
+          src={poster}
+          alt={item.caption || "Video önizleme"}
+          loading="lazy"
+          className="w-full h-full object-cover transition-transform duration-300 group-hover/vid:scale-[1.02]"
+        />
+      ) : (
+        <div className="w-full h-full flex items-center justify-center bg-[#161717]" />
+      )}
+      <div className="absolute inset-0 bg-black/35 group-hover/vid:bg-black/25 transition-colors flex items-center justify-center">
+        <span className="w-12 h-12 rounded-full bg-[#25d366]/95 text-[#111b21] flex items-center justify-center shadow-xl transition-transform group-hover/vid:scale-105">
+          <Play className="w-5 h-5 fill-current translate-x-[1px]" />
+        </span>
+      </div>
+      <div className="absolute bottom-2 left-2 flex items-center gap-1.5">
+        {typeof item.durationSec === "number" && item.durationSec > 0 ? (
+          <span className="px-2 py-0.5 rounded-md bg-black/70 backdrop-blur-sm text-[10.5px] font-mono text-white">
+            {formatDuration(item.durationSec)}
+          </span>
+        ) : null}
+        {(item.sizeBytes || item.size) ? (
+          <span className="px-2 py-0.5 rounded-md bg-black/70 backdrop-blur-sm text-[10.5px] text-zinc-200">
+            {formatFileSize(item.sizeBytes || item.size)}
+          </span>
+        ) : null}
+      </div>
     </button>
   );
 }
@@ -336,13 +399,17 @@ export const ChatBubble = memo(function ChatBubble({
                     : "grid-cols-2 min-w-[240px]"
                 }`}
               >
-                {message.media.map((item) => (
-                  <ProgressivePhoto
-                    key={item.id}
-                    item={item}
-                    onClick={() => onOpenMedia(item.id)}
-                  />
-                ))}
+                {message.media.map((item) =>
+                  item.type === "video" ? (
+                    <VideoAttachmentCard key={item.id} item={item} />
+                  ) : (
+                    <ProgressivePhoto
+                      key={item.id}
+                      item={item}
+                      onClick={() => onOpenMedia(item.id)}
+                    />
+                  )
+                )}
               </div>
             ) : null}
 

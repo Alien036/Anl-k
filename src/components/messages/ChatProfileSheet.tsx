@@ -10,6 +10,7 @@ import {
   Link2,
   LogOut,
   Phone,
+  Play,
   RefreshCw,
   Shield,
   UserMinus,
@@ -185,14 +186,34 @@ export function ChatProfileSheet({
                       onClose();
                       onOpenMedia(m.id);
                     }}
-                    className="aspect-square rounded-xl overflow-hidden bg-zinc-950 ring-1 ring-white/10 hover:opacity-90 transition-opacity"
+                    className="relative aspect-square rounded-xl overflow-hidden bg-zinc-950 ring-1 ring-white/10 hover:opacity-90 transition-opacity"
                   >
-                    <img
-                      src={optimizeCloudinaryUrl(m.url, { width: 400, crop: "fill" })}
-                      alt={m.caption || "Medya"}
-                      className="w-full h-full object-cover"
-                      loading="lazy"
-                    />
+                    {m.type === "video" ? (
+                      <>
+                        {m.thumbnailUrl || m.thumbDataUrl ? (
+                          <img
+                            src={m.thumbnailUrl || m.thumbDataUrl}
+                            alt={m.caption || "Video"}
+                            className="w-full h-full object-cover"
+                            loading="lazy"
+                          />
+                        ) : (
+                          <div className="w-full h-full bg-[#161717]" />
+                        )}
+                        <span className="absolute inset-0 bg-black/35 flex items-center justify-center">
+                          <span className="w-8 h-8 rounded-full bg-[#25d366] text-[#111b21] flex items-center justify-center">
+                            <Play className="w-4 h-4 fill-current translate-x-[1px]" />
+                          </span>
+                        </span>
+                      </>
+                    ) : (
+                      <img
+                        src={optimizeCloudinaryUrl(m.url, { width: 400, crop: "fill" })}
+                        alt={m.caption || "Medya"}
+                        className="w-full h-full object-cover"
+                        loading="lazy"
+                      />
+                    )}
                   </button>
                 ))}
               </div>

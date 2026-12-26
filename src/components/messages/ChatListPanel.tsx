@@ -16,6 +16,7 @@ import {
   Settings,
   Star,
   Users,
+  Video,
   X,
 } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
@@ -133,6 +134,8 @@ function ChatListRow({
               ) : null}
               {chat.lastMessageType === "image" ? (
                 <ImageIcon className="w-3.5 h-3.5 text-[#8696a0] shrink-0" />
+              ) : chat.lastMessageType === "video" ? (
+                <Video className="w-3.5 h-3.5 text-[#8696a0] shrink-0" />
               ) : chat.lastMessageType === "call" ? (
                 <Phone className="w-3.5 h-3.5 text-[#8696a0] shrink-0" />
               ) : null}

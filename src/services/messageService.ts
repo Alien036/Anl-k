@@ -546,6 +546,106 @@ export async function sendImageMessage(params: {
   return { ...payload, text: cleanCaption || undefined };
 }
 
+export async function sendVideoMessage(params: {
+  chatId: string;
+  senderId: string;
+  media: MediaAttachment;
+  caption?: string;
+  participantIds: string[];
+  replyTo?: MessageReplyRef;
+}): Promise<ChatMessage> {
+  const { chatId, senderId, media, caption, participantIds, replyTo } = params;
+  const cleanCaption = caption?.trim() ?? "";
+  const now = Date.now();
+  const previewLabel = cleanCaption ? `🎬 ${cleanCaption}` : "🎬 Video";
+
+  const encrypted = cleanCaption
+    ? await encryptText(chatId, cleanCaption)
+    : undefined;
+  const previewEncrypted = await encryptText(chatId, previewLabel);
+  const sanitizedMedia = stripUndefined({ ...media, type: "video" as const });
+
+  if (isDemoMode) {
+    const msg: ChatMessage = {
+      id: `vid_${now}_${Math.random().toString(36).slice(2, 7)}`,
+      chatId,
+      senderId,
+      type: "video",
+      ...(cleanCaption ? { text: cleanCaption } : {}),
+      ...(encrypted ? { encrypted } : {}),
+      media: [sanitizedMedia],
+      ...(replyTo ? { replyTo } : {}),
+      reactions: {},
+      readBy: { [senderId]: now },
+      createdAt: now,
+    };
+    await mutateDemoState((draft) => {
+      if (!draft.messages[chatId]) draft.messages[chatId] = [];
+      draft.messages[chatId].push(msg);
+      const chat = draft.chats[chatId];
+      if (chat) {
+        chat.lastMessageText = previewLabel;
+        chat.lastMessageEncrypted = previewEncrypted;
+        chat.lastMessageType = "video";
+        chat.lastMessageSenderId = senderId;
+        chat.lastMessageAt = now;
+        for (const pid of chat.participantIds) {
+          if (pid !== senderId) {
+            chat.unreadCounts[pid] = (chat.unreadCounts[pid] ?? 0) + 1;
+          }
+        }
+      }
+    });
+    return msg;
+  }
+
+  const fb = getFirebaseServices();
+  if (!fb) throw new Error("Firebase yapılandırılmamış.");
+
+  const msgRef = push(ref(fb.db, `messages/${chatId}`));
+  const msgId = msgRef.key ?? `vid_${now}`;
+
+  const payload: Omit<ChatMessage, "text"> = stripUndefined({
+    id: msgId,
+    chatId,
+    senderId,
+    type: "video",
+    ...(encrypted ? { encrypted } : {}),
+    media: [sanitizedMedia],
+    ...(replyTo ? { replyTo } : {}),
+    reactions: {},
+    readBy: { [senderId]: now },
+    createdAt: now,
+  });
+
+  await set(msgRef, payload);
+
+  const metaUpdates: Record<string, unknown> = {
+    [`chats/${chatId}/lastMessageEncrypted`]: previewEncrypted,
+    [`chats/${chatId}/lastMessageText`]: "",
+    [`chats/${chatId}/lastMessageType`]: "video",
+    [`chats/${chatId}/lastMessageSenderId`]: senderId,
+    [`chats/${chatId}/lastMessageAt`]: now,
+  };
+  for (const pid of participantIds) {
+    metaUpdates[`userChats/${pid}/${chatId}`] = now;
+  }
+  await update(ref(fb.db), stripUndefined(metaUpdates));
+
+  await Promise.all(
+    participantIds
+      .filter((pid) => pid !== senderId)
+      .map((pid) =>
+        runTransaction(
+          ref(fb.db, `chats/${chatId}/unreadCounts/${pid}`),
+          (curr: number | null) => (curr ?? 0) + 1
+        )
+      )
+  );
+
+  return { ...payload, text: cleanCaption || undefined };
+}
+
 export async function sendCallSystemMessage(params: {
   chatId: string;
   senderId: string;

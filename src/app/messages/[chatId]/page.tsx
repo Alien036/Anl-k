@@ -55,6 +55,7 @@ import {
   markChatAsRead,
   sendImageMessage,
   sendTextMessage,
+  sendVideoMessage,
   setTypingHeartbeat,
   setViewingChat,
   subscribeToChatMeta,
@@ -64,7 +65,7 @@ import {
   toggleReaction,
   updateChatTheme,
 } from "@/services/messageService";
-import { uploadChatPhoto } from "@/services/mediaService";
+import { uploadChatPhoto, uploadChatVideo } from "@/services/mediaService";
 import type {
   ChatMessage,
   ChatSummary,
@@ -284,6 +285,35 @@ export default function ChatRoomPage() {
       );
 
       await sendImageMessage({
+        chatId: chat.id,
+        senderId: user.uid,
+        media: uploaded,
+        caption,
+        participantIds: chat.participantIds,
+        replyTo: replyTo ?? undefined,
+      });
+      setReplyTo(null);
+    },
+    [chat, replyTo, user]
+  );
+
+  const handleSendVideo = useCallback(
+    async (
+      file: File,
+      caption: string,
+      onStatus: (status: {
+        stage: "compressing" | "uploading";
+        progress: number;
+      }) => void
+    ) => {
+      if (!user || !chat) return;
+      const uploaded = await uploadChatVideo({
+        chatId: chat.id,
+        file,
+        caption,
+        onStatus,
+      });
+      await sendVideoMessage({
         chatId: chat.id,
         senderId: user.uid,
         media: uploaded,
@@ -689,6 +719,7 @@ export default function ChatRoomPage() {
         onCancelReply={() => setReplyTo(null)}
         onSendText={handleSendText}
         onSendPhotos={handleSendPhotos}
+        onSendVideo={handleSendVideo}
         onTypingChange={handleTypingChange}
       />
 
@@ -711,7 +742,12 @@ export default function ChatRoomPage() {
                 ? "Sen"
                 : usersMap[msg.senderId]?.displayName ?? "Kullanıcı",
             preview:
-              msg.text || (msg.type === "image" ? "📷 Fotoğraf" : "Mesaj"),
+              msg.text ||
+              (msg.type === "video"
+                ? "🎬 Video"
+                : msg.type === "image"
+                  ? "📷 Fotoğraf"
+                  : "Mesaj"),
             type: msg.type,
           })
         }

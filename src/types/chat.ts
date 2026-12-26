@@ -1,4 +1,4 @@
-export type MessageType = "text" | "image" | "system" | "call";
+export type MessageType = "text" | "image" | "video" | "system" | "call";
 
 export type GroupRole = "founder" | "admin" | "member";
 
@@ -69,12 +69,16 @@ export interface ChatSummary {
 
 export interface MediaAttachment {
   id: string;
+  type?: "image" | "video";
   url: string;
   thumbDataUrl?: string;
+  thumbnailUrl?: string;
   width?: number;
   height?: number;
   mimeType: string;
   size?: number;
+  sizeBytes?: number;
+  durationSec?: number;
   caption?: string;
 }
 
@@ -185,5 +189,6 @@ export interface UploadProgressItem {
   id: string;
   fileName: string;
   progress: number; // 0-100
+  stage?: "compressing" | "uploading";
   previewUrl: string;
 }

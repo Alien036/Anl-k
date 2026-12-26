@@ -10,7 +10,10 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { optimizeCloudinaryUrl } from "@/lib/cloudinary";
+import {
+  optimizeCloudinaryUrl,
+  optimizeCloudinaryVideoUrl,
+} from "@/lib/cloudinary";
 import type { MediaAttachment } from "@/types/chat";
 
 interface MediaLightboxProps {
@@ -58,7 +61,10 @@ export function MediaLightbox({
   const handleDownload = () => {
     const link = document.createElement("a");
     link.href = current.url;
-    link.download = `anlik-foto-${current.id}.webp`;
+    link.download =
+      current.type === "video"
+        ? `anlik-video-${current.id}.mp4`
+        : `anlik-foto-${current.id}.webp`;
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -150,13 +156,26 @@ export function MediaLightbox({
           </button>
         ) : null}
 
-        <img
-          src={optimizeCloudinaryUrl(current.url)}
-          alt={current.caption || "Paylaşılan fotoğraf"}
-          onDoubleClick={() => setScale((s) => (s > 1 ? 1 : 2))}
-          style={{ transform: `scale(${scale})` }}
-          className="max-h-[78dvh] max-w-[92vw] object-contain rounded-xl transition-transform duration-200 select-none cursor-zoom-in"
-        />
+        {current.type === "video" ? (
+          <video
+            key={current.id}
+            src={optimizeCloudinaryVideoUrl(current.url)}
+            poster={current.thumbnailUrl || current.thumbDataUrl}
+            controls
+            autoPlay
+            playsInline
+            preload="metadata"
+            className="max-h-[78dvh] max-w-[92vw] rounded-xl bg-black"
+          />
+        ) : (
+          <img
+            src={optimizeCloudinaryUrl(current.url)}
+            alt={current.caption || "Paylaşılan fotoğraf"}
+            onDoubleClick={() => setScale((s) => (s > 1 ? 1 : 2))}
+            style={{ transform: `scale(${scale})` }}
+            className="max-h-[78dvh] max-w-[92vw] object-contain rounded-xl transition-transform duration-200 select-none cursor-zoom-in"
+          />
+        )}
 
         {index < items.length - 1 ? (
           <button
