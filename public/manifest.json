@@ -1,0 +1,19 @@
+{
+  "name": "Anlık — Gerçek Zamanlı Mesajlaşma & Arama",
+  "short_name": "Anlık",
+  "description": "Ultra hızlı, şifreli, mobil öncelikli mesajlaşma, grup sohbeti, fotoğraf paylaşımı ve sesli/görüntülü arama uygulaması.",
+  "start_url": "/messages",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "lang": "tr",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

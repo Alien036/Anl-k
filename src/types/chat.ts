@@ -1,0 +1,174 @@
+export type MessageType = "text" | "image" | "system" | "call";
+
+export type GroupRole = "founder" | "admin" | "member";
+
+export type ChatThemeId =
+  | "midnight"
+  | "emerald"
+  | "ocean"
+  | "sunset"
+  | "rose"
+  | "obsidian";
+
+export interface ChatTheme {
+  id: ChatThemeId;
+  pattern?: "none" | "dots" | "grid" | "waves";
+  updatedBy?: string;
+  updatedAt?: number;
+}
+
+export interface EncryptedPayload {
+  v: number; // 1 = AES-256-GCM, 0 = fallback
+  iv: string;
+  ciphertext: string;
+}
+
+export interface UserProfile {
+  uid: string;
+  email: string;
+  username: string; // stored lowercase without '@'
+  displayName: string;
+  photoURL: string;
+  bio: string;
+  statusText: string;
+  onboardingComplete: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PresenceState {
+  online: boolean;
+  lastSeen: number;
+}
+
+export interface ChatMemberInfo {
+  uid: string;
+  role: GroupRole;
+  joinedAt: number;
+}
+
+export interface ChatSummary {
+  id: string;
+  type: "direct" | "group";
+  participantIds: string[];
+  members?: Record<string, ChatMemberInfo>;
+  name?: string;
+  photoURL?: string;
+  description?: string;
+  inviteCode?: string;
+  lastMessageText?: string;
+  lastMessageEncrypted?: EncryptedPayload;
+  lastMessageType?: MessageType;
+  lastMessageSenderId?: string;
+  lastMessageAt: number;
+  unreadCounts: Record<string, number>;
+  theme?: ChatTheme;
+  createdAt: number;
+  createdBy: string;
+}
+
+export interface MediaAttachment {
+  id: string;
+  url: string;
+  thumbDataUrl?: string;
+  width?: number;
+  height?: number;
+  mimeType: string;
+  size?: number;
+  caption?: string;
+}
+
+export interface MessageReplyRef {
+  messageId: string;
+  senderId: string;
+  senderName: string;
+  preview: string;
+  type: MessageType;
+}
+
+export interface CallMessageMeta {
+  callId: string;
+  mode: "audio" | "video";
+  status: "completed" | "missed" | "rejected" | "busy";
+  durationSec?: number;
+  callerId: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  chatId: string;
+  senderId: string;
+  type: MessageType;
+  text?: string;
+  encrypted?: EncryptedPayload;
+  media?: MediaAttachment[];
+  replyTo?: MessageReplyRef;
+  reactions: Record<string, string[]>;
+  readBy: Record<string, number>;
+  deletedFor?: string[];
+  deletedForEveryone?: boolean;
+  callMeta?: CallMessageMeta;
+  createdAt: number;
+  localStatus?: "sending" | "sent" | "failed";
+}
+
+export interface TypingUser {
+  uid: string;
+  displayName: string;
+  updatedAt: number;
+}
+
+export interface ViewingUser {
+  uid: string;
+  updatedAt: number;
+}
+
+export type CallMode = "audio" | "video";
+
+export type CallStatus =
+  | "ringing"
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "ended"
+  | "rejected"
+  | "missed"
+  | "busy";
+
+export interface CallSession {
+  id: string;
+  chatId: string;
+  callerId: string;
+  calleeId: string;
+  callerName: string;
+  callerPhotoURL?: string;
+  calleeName: string;
+  calleePhotoURL?: string;
+  mode: CallMode;
+  status: CallStatus;
+  offer?: RTCSessionDescriptionInit;
+  answer?: RTCSessionDescriptionInit;
+  startedAt: number;
+  connectedAt?: number;
+  endedAt?: number;
+}
+
+export interface CallHistoryItem {
+  id: string;
+  chatId: string;
+  peerId: string;
+  peerName: string;
+  peerPhotoURL?: string;
+  direction: "outgoing" | "incoming";
+  mode: CallMode;
+  status: "completed" | "missed" | "rejected" | "busy";
+  durationSec: number;
+  createdAt: number;
+}
+
+export interface UploadProgressItem {
+  id: string;
+  fileName: string;
+  progress: number; // 0-100
+  previewUrl: string;
+}

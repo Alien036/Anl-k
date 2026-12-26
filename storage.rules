@@ -1,0 +1,38 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidImage(maxMb) {
+      return request.resource != null
+        && request.resource.contentType.matches('image/.*')
+        && request.resource.size < maxMb * 1024 * 1024;
+    }
+
+    // Kullanıcı profil fotoğrafları: yalnızca kendi klasörüne (avatars/{uid}/...) yükleyebilir
+    match /avatars/{uid}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && request.auth.uid == uid && isValidImage(5);
+      allow delete: if isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Grup profil fotoğrafları
+    match /groups/{groupId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && isValidImage(5);
+    }
+
+    // Sohbet içi paylaşılan fotoğraflar
+    match /chats/{chatId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && isValidImage(10);
+    }
+
+    // Diğer tüm yollar varsayılan olarak kapalı
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
