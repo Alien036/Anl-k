@@ -3,6 +3,14 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   outputFileTracingRoot: path.join(__dirname),
+  async rewrites() {
+    return [
+      {
+        source: "/__/auth/:path*",
+        destination: "https://anlik-3a7d0.firebaseapp.com/__/auth/:path*",
+      },
+    ];
+  },
   images: {
     unoptimized: true,
     remotePatterns: [

@@ -228,7 +228,22 @@ export function subscribeAuth(
         callback(updated);
       });
     } catch {
-      callback(null);
+      // Even if RTDB read/write momentarily fails, keep authenticated session alive so user routes to /onboarding
+      const now = Date.now();
+      const displayName =
+        fbUser.displayName || fbUser.email?.split("@")[0] || "Anlık Kullanıcısı";
+      callback({
+        uid: fbUser.uid,
+        email: fbUser.email ?? "",
+        username: "",
+        displayName,
+        photoURL: fbUser.photoURL || defaultAvatar(displayName),
+        bio: "",
+        statusText: "Anlık kullanıyor",
+        onboardingComplete: false,
+        createdAt: now,
+        updatedAt: now,
+      });
     }
   });
 
@@ -331,17 +346,6 @@ export async function signUpWithEmail(
   }
 }
 
-function isStandalonePwa(): boolean {
-  if (typeof window === "undefined") return false;
-  const mq = window.matchMedia?.("(display-mode: standalone)").matches;
-  const iosStandalone =
-    "standalone" in window.navigator &&
-    Boolean(
-      (window.navigator as Navigator & { standalone?: boolean }).standalone
-    );
-  return Boolean(mq || iosStandalone);
-}
-
 function getFirebaseErrorCode(err: unknown): string {
   if (
     typeof err === "object" &&
@@ -371,27 +375,13 @@ export async function signInWithGoogle(): Promise<UserProfile | null> {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: "select_account" });
 
-  // Standalone PWA mode -> always use redirect flow directly
-  if (isStandalonePwa()) {
-    try {
-      await signInWithRedirect(fb.auth, provider);
-      return null;
-    } catch (err) {
-      throw new Error(
-        getTurkishFirebaseError(err, "Google yönlendirmesi başlatılamadı.")
-      );
-    }
-  }
-
+  // Always prefer signInWithPopup; fall back to signInWithRedirect only on auth/popup-blocked
   try {
     const cred = await signInWithPopup(fb.auth, provider);
     return await ensureInitialRtdbProfile(cred.user);
   } catch (err) {
     const code = getFirebaseErrorCode(err);
-    if (
-      code === "auth/popup-blocked" ||
-      code === "auth/operation-not-supported-in-this-environment"
-    ) {
+    if (code === "auth/popup-blocked") {
       try {
         await signInWithRedirect(fb.auth, provider);
         return null;

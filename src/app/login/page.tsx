@@ -50,7 +50,7 @@ function GoogleIcon() {
 }
 
 export default function LoginPage() {
-  const { user, authLoading } = useApp();
+  const { user } = useApp();
   const router = useRouter();
 
   const [mode, setMode] = useState<"login" | "register" | "reset">("login");
@@ -88,10 +88,10 @@ export default function LoginPage() {
   }, [router]);
 
   useEffect(() => {
-    if (!authLoading && user) {
+    if (user) {
       router.replace(user.onboardingComplete ? "/messages" : "/onboarding");
     }
-  }, [authLoading, router, user]);
+  }, [router, user]);
 
   const switchMode = (next: "login" | "register" | "reset") => {
     setMode(next);

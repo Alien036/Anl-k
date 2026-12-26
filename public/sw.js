@@ -17,7 +17,9 @@ const NETWORK_ONLY_HOSTS = [
 ];
 
 function isNetworkOnlyRequest(url) {
-  if (url.pathname.startsWith("/api/")) return true;
+  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/__/auth/")) {
+    return true;
+  }
   return NETWORK_ONLY_HOSTS.some((host) => url.hostname.includes(host));
 }
 
