@@ -20,6 +20,8 @@ const AUTH_ERROR_MESSAGES: Record<string, string> = {
     "Bu e-posta başka bir giriş yöntemiyle kayıtlı. Lütfen o yöntemle giriş yapın.",
   "auth/operation-not-allowed":
     "Bu giriş yöntemi Firebase Console üzerinde etkinleştirilmemiş.",
+  "auth/operation-not-supported-in-this-environment":
+    "Bu tarayıcı ortamında açılır pencere desteklenmiyor, yönlendirme ile devam ediliyor.",
   "auth/unauthorized-domain":
     "Bu alan adı Firebase Authentication yetkili alan adları listesinde değil.",
   "auth/network-request-failed":

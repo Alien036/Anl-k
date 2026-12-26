@@ -1,10 +1,12 @@
 import {
   createUserWithEmailAndPassword,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut as firebaseSignOut,
   updateProfile,
   type User,
@@ -329,7 +331,30 @@ export async function signUpWithEmail(
   }
 }
 
-export async function signInWithGoogle(): Promise<UserProfile> {
+function isStandalonePwa(): boolean {
+  if (typeof window === "undefined") return false;
+  const mq = window.matchMedia?.("(display-mode: standalone)").matches;
+  const iosStandalone =
+    "standalone" in window.navigator &&
+    Boolean(
+      (window.navigator as Navigator & { standalone?: boolean }).standalone
+    );
+  return Boolean(mq || iosStandalone);
+}
+
+function getFirebaseErrorCode(err: unknown): string {
+  if (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    typeof (err as { code?: unknown }).code === "string"
+  ) {
+    return (err as { code: string }).code;
+  }
+  return "";
+}
+
+export async function signInWithGoogle(): Promise<UserProfile | null> {
   if (isDemoMode) {
     const state = await getDemoState();
     const me = state.users["demo-me"];
@@ -343,14 +368,69 @@ export async function signInWithGoogle(): Promise<UserProfile> {
   const fb = getFirebaseServices();
   if (!fb) throw new Error("Firebase yapılandırılmamış.");
 
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
+
+  // Standalone PWA mode -> always use redirect flow directly
+  if (isStandalonePwa()) {
+    try {
+      await signInWithRedirect(fb.auth, provider);
+      return null;
+    } catch (err) {
+      throw new Error(
+        getTurkishFirebaseError(err, "Google yönlendirmesi başlatılamadı.")
+      );
+    }
+  }
+
   try {
-    const provider = new GoogleAuthProvider();
-    provider.setCustomParameters({ prompt: "select_account" });
     const cred = await signInWithPopup(fb.auth, provider);
     return await ensureInitialRtdbProfile(cred.user);
   } catch (err) {
+    const code = getFirebaseErrorCode(err);
+    if (
+      code === "auth/popup-blocked" ||
+      code === "auth/operation-not-supported-in-this-environment"
+    ) {
+      try {
+        await signInWithRedirect(fb.auth, provider);
+        return null;
+      } catch (redirectErr) {
+        throw new Error(
+          getTurkishFirebaseError(
+            redirectErr,
+            "Google yönlendirmesi başlatılamadı."
+          )
+        );
+      }
+    }
     throw new Error(getTurkishFirebaseError(err, "Google ile giriş başarısız."));
   }
+}
+
+let redirectResultPromise: Promise<UserProfile | null> | null = null;
+
+export function resolveGoogleRedirectResult(): Promise<UserProfile | null> {
+  if (isDemoMode) return Promise.resolve(null);
+
+  const fb = getFirebaseServices();
+  if (!fb) return Promise.resolve(null);
+
+  if (!redirectResultPromise) {
+    redirectResultPromise = getRedirectResult(fb.auth)
+      .then(async (result) => {
+        if (!result?.user) return null;
+        return await ensureInitialRtdbProfile(result.user);
+      })
+      .catch((err) => {
+        redirectResultPromise = null;
+        throw new Error(
+          getTurkishFirebaseError(err, "Google girişi tamamlanamadı.")
+        );
+      });
+  }
+
+  return redirectResultPromise;
 }
 
 export async function sendPasswordReset(email: string): Promise<void> {
