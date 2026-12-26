@@ -8,10 +8,7 @@ import React, {
   useMemo,
   useState,
 } from "react";
-import {
-  resolveGoogleRedirectResult,
-  subscribeAuth,
-} from "@/services/authService";
+import { subscribeAuth } from "@/services/authService";
 import { subscribeToChats } from "@/services/messageService";
 import { useMyPresence } from "@/lib/hooks/usePresence";
 import { getCachedChatsSync } from "@/lib/chatCache";
@@ -43,8 +40,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     "Notification" in window;
 
   useEffect(() => {
-    // Ensure redirect results are also processed if the user returns to any route
-    void resolveGoogleRedirectResult().catch(() => {});
     const unsub = subscribeAuth((profile) => {
       setUser(profile);
       setAuthLoading(false);

@@ -16,7 +16,6 @@ import {
   User,
 } from "lucide-react";
 import {
-  resolveGoogleRedirectResult,
   sendPasswordReset,
   signInWithEmail,
   signInWithGoogle,
@@ -61,31 +60,6 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [checkingRedirect, setCheckingRedirect] = useState(true);
-
-  useEffect(() => {
-    let active = true;
-    void resolveGoogleRedirectResult()
-      .then((profile) => {
-        if (!active) return;
-        if (profile) {
-          router.replace(
-            profile.onboardingComplete ? "/messages" : "/onboarding"
-          );
-        }
-      })
-      .catch((err) => {
-        if (!active) return;
-        setError(getTurkishFirebaseError(err, "Google girişi tamamlanamadı."));
-      })
-      .finally(() => {
-        if (active) setCheckingRedirect(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [router]);
 
   useEffect(() => {
     if (user) {
@@ -141,12 +115,10 @@ export default function LoginPage() {
     setSubmitting(true);
     try {
       const profile = await signInWithGoogle();
-      if (profile) {
-        router.replace(profile.onboardingComplete ? "/messages" : "/onboarding");
-      }
-      // If profile is null, signInWithRedirect has initiated navigation
+      router.replace(profile.onboardingComplete ? "/messages" : "/onboarding");
     } catch (err) {
       setError(getTurkishFirebaseError(err, "Google ile giriş başarısız."));
+    } finally {
       setSubmitting(false);
     }
   };
@@ -331,12 +303,10 @@ export default function LoginPage() {
               <button
                 type="button"
                 onClick={() => void handleGoogle()}
-                disabled={submitting || checkingRedirect}
+                disabled={submitting}
                 className="w-full py-3 rounded-2xl bg-zinc-950 hover:bg-zinc-800 disabled:opacity-60 border border-zinc-800 text-sm font-medium text-zinc-100 flex items-center justify-center gap-2.5 transition-colors"
               >
-                {checkingRedirect ? (
-                  <span>Google oturumu kontrol ediliyor...</span>
-                ) : isDemoMode ? (
+                {isDemoMode ? (
                   <>
                     <Sparkles className="w-4 h-4 text-indigo-400" />
                     <span>Demo Hesabı ile Hemen Başla</span>
