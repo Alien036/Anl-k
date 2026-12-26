@@ -17,10 +17,10 @@
 
   html,
   body {
-    height: 100%;
+    height: var(--app-height, 100dvh);
     background-color: #0d1111;
     color: #e9edef;
-    overscroll-behavior-y: none;
+    overscroll-behavior: none;
     -webkit-tap-highlight-color: transparent;
   }
 }

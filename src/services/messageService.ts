@@ -14,6 +14,7 @@ import {
 } from "firebase/database";
 import { getFirebaseServices, isDemoMode } from "@/lib/firebase";
 import { decryptText, encryptText } from "@/lib/crypto";
+import { stripUndefined } from "@/lib/stripUndefined";
 import {
   loadChatsFromCache,
   loadMessagesFromCache,
@@ -137,14 +138,17 @@ export async function getOrCreateDirectChat(
     createdBy: myUid,
   };
 
-  await update(ref(fb.db), {
-    [`chats/${chatId}`]: {
-      ...created,
-      participants: { [myUid]: true, [otherUid]: true },
-    },
-    [`userChats/${myUid}/${chatId}`]: now,
-    [`userChats/${otherUid}/${chatId}`]: now,
-  });
+  await update(
+    ref(fb.db),
+    stripUndefined({
+      [`chats/${chatId}`]: {
+        ...created,
+        participants: { [myUid]: true, [otherUid]: true },
+      },
+      [`userChats/${myUid}/${chatId}`]: now,
+      [`userChats/${otherUid}/${chatId}`]: now,
+    })
+  );
 
   await upsertChatInCache(created);
   return created;
@@ -406,7 +410,7 @@ export async function sendTextMessage(params: {
     createdAt: now,
   };
 
-  await set(msgRef, payload);
+  await set(msgRef, stripUndefined(payload));
 
   const metaUpdates: Record<string, unknown> = {
     [`chats/${chatId}/lastMessageEncrypted`]: encrypted,
@@ -418,7 +422,7 @@ export async function sendTextMessage(params: {
   for (const pid of participantIds) {
     metaUpdates[`userChats/${pid}/${chatId}`] = now;
   }
-  await update(ref(fb.db), metaUpdates);
+  await update(ref(fb.db), stripUndefined(metaUpdates));
 
   // Increment unread counters for other participants
   await Promise.all(
@@ -457,16 +461,20 @@ export async function sendImageMessage(params: {
     : undefined;
   const previewEncrypted = await encryptText(chatId, previewLabel);
 
+  const sanitizedMedia: MediaAttachment[] = media.map((item) =>
+    stripUndefined(item)
+  );
+
   if (isDemoMode) {
     const msg: ChatMessage = {
       id: `img_${now}_${Math.random().toString(36).slice(2, 7)}`,
       chatId,
       senderId,
       type: "image",
-      text: cleanCaption || undefined,
-      encrypted,
-      media,
-      replyTo,
+      ...(cleanCaption ? { text: cleanCaption } : {}),
+      ...(encrypted ? { encrypted } : {}),
+      media: sanitizedMedia,
+      ...(replyTo ? { replyTo } : {}),
       reactions: {},
       readBy: { [senderId]: now },
       createdAt: now,
@@ -497,18 +505,18 @@ export async function sendImageMessage(params: {
   const msgRef = push(ref(fb.db, `messages/${chatId}`));
   const msgId = msgRef.key ?? `img_${now}`;
 
-  const payload: Omit<ChatMessage, "text"> = {
+  const payload: Omit<ChatMessage, "text"> = stripUndefined({
     id: msgId,
     chatId,
     senderId,
     type: "image",
     ...(encrypted ? { encrypted } : {}),
-    media,
+    media: sanitizedMedia,
     ...(replyTo ? { replyTo } : {}),
     reactions: {},
     readBy: { [senderId]: now },
     createdAt: now,
-  };
+  });
 
   await set(msgRef, payload);
 
@@ -522,7 +530,7 @@ export async function sendImageMessage(params: {
   for (const pid of participantIds) {
     metaUpdates[`userChats/${pid}/${chatId}`] = now;
   }
-  await update(ref(fb.db), metaUpdates);
+  await update(ref(fb.db), stripUndefined(metaUpdates));
 
   await Promise.all(
     participantIds
@@ -579,25 +587,31 @@ export async function sendCallSystemMessage(params: {
   if (!fb) return;
 
   const msgRef = push(ref(fb.db, `messages/${chatId}`));
-  await set(msgRef, {
-    id: msgRef.key ?? `callmsg_${now}`,
-    chatId,
-    senderId,
-    type: "call",
-    text: summaryText,
-    callMeta,
-    reactions: {},
-    readBy: { [senderId]: now },
-    createdAt: now,
-  });
+  await set(
+    msgRef,
+    stripUndefined({
+      id: msgRef.key ?? `callmsg_${now}`,
+      chatId,
+      senderId,
+      type: "call",
+      text: summaryText,
+      callMeta,
+      reactions: {},
+      readBy: { [senderId]: now },
+      createdAt: now,
+    })
+  );
 
-  await update(ref(fb.db, `chats/${chatId}`), {
-    lastMessageEncrypted: previewEncrypted,
-    lastMessageText: "",
-    lastMessageType: "call",
-    lastMessageSenderId: senderId,
-    lastMessageAt: now,
-  });
+  await update(
+    ref(fb.db, `chats/${chatId}`),
+    stripUndefined({
+      lastMessageEncrypted: previewEncrypted,
+      lastMessageText: "",
+      lastMessageType: "call",
+      lastMessageSenderId: senderId,
+      lastMessageAt: now,
+    })
+  );
 }
 
 export async function toggleReaction(
@@ -743,7 +757,7 @@ export async function updateChatTheme(
 
   const fb = getFirebaseServices();
   if (!fb) return;
-  await set(ref(fb.db, `chats/${chatId}/theme`), nextTheme);
+  await set(ref(fb.db, `chats/${chatId}/theme`), stripUndefined(nextTheme));
 }
 
 // ---------- Realtime Presence, Typing Heartbeat & Active Chat Viewing ----------

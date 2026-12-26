@@ -1,13 +1,26 @@
 "use client";
 
-import React, { createContext, useContext } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { AlertCircle, X } from "lucide-react";
 import { IncomingCallModal } from "@/components/calls/IncomingCallModal";
 import { ActiveCallOverlay } from "@/components/calls/ActiveCallOverlay";
 import { useWebRTC, type UseWebRTCReturn } from "@/lib/hooks/useWebRTC";
 import type { UserProfile } from "@/types/chat";
 
-const CallContext = createContext<UseWebRTCReturn | null>(null);
+export interface CallContextValue extends UseWebRTCReturn {
+  isMinimized: boolean;
+  setMinimized: (value: boolean) => void;
+  toggleMinimized: () => void;
+}
+
+const CallContext = createContext<CallContextValue | null>(null);
 
 export function CallProvider({
   user,
@@ -17,9 +30,30 @@ export function CallProvider({
   children: React.ReactNode;
 }) {
   const webrtc = useWebRTC(user);
+  const [isMinimized, setMinimized] = useState(false);
+
+  // Reset minimized state whenever a new call starts or when no call is active
+  const activeCallId = webrtc.activeCall?.id ?? null;
+  useEffect(() => {
+    setMinimized(false);
+  }, [activeCallId]);
+
+  const toggleMinimized = useCallback(() => {
+    setMinimized((prev) => !prev);
+  }, []);
+
+  const value = useMemo<CallContextValue>(
+    () => ({
+      ...webrtc,
+      isMinimized,
+      setMinimized,
+      toggleMinimized,
+    }),
+    [isMinimized, toggleMinimized, webrtc]
+  );
 
   return (
-    <CallContext.Provider value={webrtc}>
+    <CallContext.Provider value={value}>
       {children}
 
       {/* Global Call Error Toast (e.g., mic/camera permission or HTTPS error) */}
@@ -47,12 +81,18 @@ export function CallProvider({
         onBusy={() => void webrtc.busyCall()}
       />
 
-      <ActiveCallOverlay webrtc={webrtc} currentUser={user} />
+      <ActiveCallOverlay
+        webrtc={webrtc}
+        currentUser={user}
+        isMinimized={isMinimized}
+        onMinimize={() => setMinimized(true)}
+        onExpand={() => setMinimized(false)}
+      />
     </CallContext.Provider>
   );
 }
 
-export function useCall(): UseWebRTCReturn {
+export function useCall(): CallContextValue {
   const ctx = useContext(CallContext);
   if (!ctx) {
     throw new Error("useCall must be used inside CallProvider");

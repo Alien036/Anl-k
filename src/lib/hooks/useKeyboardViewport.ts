@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 export interface KeyboardViewportState {
   viewportHeight: number | null;
+  keyboardHeight: number;
   keyboardOffset: number;
   isKeyboardOpen: boolean;
 }
@@ -11,6 +12,7 @@ export interface KeyboardViewportState {
 export function useKeyboardViewport(): KeyboardViewportState {
   const [state, setState] = useState<KeyboardViewportState>({
     viewportHeight: null,
+    keyboardHeight: 0,
     keyboardOffset: 0,
     isKeyboardOpen: false,
   });
@@ -18,26 +20,45 @@ export function useKeyboardViewport(): KeyboardViewportState {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const vv = window.visualViewport;
-    if (!vv) return;
+    const root = document.documentElement;
 
     const update = () => {
-      const height = Math.round(vv.height);
-      const layoutHeight = window.innerHeight;
-      const offset = Math.max(0, Math.round(layoutHeight - vv.height - vv.offsetTop));
+      const visualHeight = vv ? Math.round(vv.height) : window.innerHeight;
+      const offsetTop = vv ? vv.offsetTop : 0;
+      const keyboardHeight = vv
+        ? Math.max(0, Math.round(window.innerHeight - vv.height - offsetTop))
+        : 0;
+
+      root.style.setProperty("--app-height", `${visualHeight}px`);
+
+      // Prevent iOS Safari from scrolling the fixed header out of view when keyboard slides up
+      if (offsetTop > 0 && window.scrollY !== 0) {
+        window.scrollTo(0, 0);
+      }
+
       setState({
-        viewportHeight: height,
-        keyboardOffset: offset,
-        isKeyboardOpen: offset > 120,
+        viewportHeight: visualHeight,
+        keyboardHeight,
+        keyboardOffset: keyboardHeight,
+        isKeyboardOpen: keyboardHeight > 100,
       });
     };
 
     update();
-    vv.addEventListener("resize", update, { passive: true });
-    vv.addEventListener("scroll", update, { passive: true });
+
+    if (vv) {
+      vv.addEventListener("resize", update, { passive: true });
+      vv.addEventListener("scroll", update, { passive: true });
+    }
+    window.addEventListener("resize", update, { passive: true });
 
     return () => {
-      vv.removeEventListener("resize", update);
-      vv.removeEventListener("scroll", update);
+      if (vv) {
+        vv.removeEventListener("resize", update);
+        vv.removeEventListener("scroll", update);
+      }
+      window.removeEventListener("resize", update);
+      root.style.removeProperty("--app-height");
     };
   }, []);
 

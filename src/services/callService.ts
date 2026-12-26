@@ -10,6 +10,7 @@ import {
   update as rtdbUpdate,
 } from "firebase/database";
 import { getFirebaseServices, isDemoMode } from "@/lib/firebase";
+import { stripUndefined } from "@/lib/stripUndefined";
 import {
   getDemoState,
   mutateDemoState,
@@ -128,8 +129,8 @@ export async function createCallSession(params: {
   const incomingRef = rtdbRef(fb.db, `incomingCalls/${params.calleeId}`);
   const callRef = rtdbRef(fb.db, `calls/${id}`);
 
-  await rtdbSet(callRef, session);
-  await rtdbSet(incomingRef, incomingPayload);
+  await rtdbSet(callRef, stripUndefined(session));
+  await rtdbSet(incomingRef, stripUndefined(incomingPayload));
 
   // If caller disconnects abruptly while ringing, clean up incoming call
   void onDisconnect(incomingRef).remove();
@@ -183,7 +184,7 @@ export async function updateCallSession(
 
   const fb = getFirebaseServices();
   if (!fb) return;
-  await rtdbUpdate(rtdbRef(fb.db, `calls/${callId}`), patch);
+  await rtdbUpdate(rtdbRef(fb.db, `calls/${callId}`), stripUndefined(patch));
 }
 
 export async function acceptCallSignal(params: {
@@ -283,7 +284,7 @@ export async function finishCallSession(params: {
   if (!fb) return;
   await rtdbSet(
     rtdbRef(fb.db, `callHistory/${currentUid}/${session.id}`),
-    historyItem
+    stripUndefined(historyItem)
   ).catch(() => {});
 }
 
@@ -315,7 +316,7 @@ export async function addIceCandidateSignal(
   if (!fb) return;
   await rtdbPush(
     rtdbRef(fb.db, `calls/${callId}/${role}Candidates`),
-    cleanCandidate
+    stripUndefined(cleanCandidate)
   );
 }
 

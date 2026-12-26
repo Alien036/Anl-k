@@ -1,5 +1,6 @@
 import { get, push, ref, set, update } from "firebase/database";
 import { getFirebaseServices, isDemoMode } from "@/lib/firebase";
+import { stripUndefined } from "@/lib/stripUndefined";
 import { upsertChatInCache } from "@/lib/chatCache";
 import { getDemoState, mutateDemoState } from "@/lib/demoStore";
 import type { ChatMemberInfo, ChatSummary, GroupRole } from "@/types/chat";
@@ -152,7 +153,7 @@ export async function createGroup(params: {
     multiPath[`userChats/${uid}/${chatId}`] = now;
   }
 
-  await update(ref(fb.db), multiPath);
+  await update(ref(fb.db), stripUndefined(multiPath));
   await addSystemMessage(chatId, `${creatorName} '${cleanName}' grubunu oluşturdu.`);
   await upsertChatInCache(chat);
   return chat;

@@ -14,6 +14,8 @@ interface VideoTileProps {
   className?: string;
   compact?: boolean;
   showAudioWave?: boolean;
+  audioOutputId?: string;
+  volume?: number;
 }
 
 export function VideoTile({
@@ -27,8 +29,12 @@ export function VideoTile({
   className = "",
   compact = false,
   showAudioWave = false,
+  audioOutputId,
+  volume = 1,
 }: VideoTileProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
   const hasLiveVideoTrack = Boolean(
     showVideo &&
       stream &&
@@ -37,16 +43,37 @@ export function VideoTile({
         .some((t) => t.enabled && t.readyState === "live")
   );
 
+  // Bind stream, volume, and setSinkId on video element
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
     if (stream) {
-      el.srcObject = stream;
+      if (el.srcObject !== stream) el.srcObject = stream;
+      el.volume = Math.max(0, Math.min(1, volume));
+      if (!muted && audioOutputId && typeof el.setSinkId === "function") {
+        void el.setSinkId(audioOutputId).catch(() => {});
+      }
       void el.play().catch(() => {});
     } else {
       el.srcObject = null;
     }
-  }, [stream, hasLiveVideoTrack]);
+  }, [audioOutputId, hasLiveVideoTrack, muted, stream, volume]);
+
+  // Bind stream, volume, and setSinkId on audio element (audio-only / camera-off)
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el || hasLiveVideoTrack || muted) return;
+    if (stream) {
+      if (el.srcObject !== stream) el.srcObject = stream;
+      el.volume = Math.max(0, Math.min(1, volume));
+      if (audioOutputId && typeof el.setSinkId === "function") {
+        void el.setSinkId(audioOutputId).catch(() => {});
+      }
+      void el.play().catch(() => {});
+    } else {
+      el.srcObject = null;
+    }
+  }, [audioOutputId, hasLiveVideoTrack, muted, stream, volume]);
 
   return (
     <div
@@ -97,15 +124,7 @@ export function VideoTile({
 
       {/* Hidden audio element when audio-only remote stream arrives */}
       {!hasLiveVideoTrack && stream && !muted ? (
-        <audio
-          autoPlay
-          ref={(el) => {
-            if (el && el.srcObject !== stream) {
-              el.srcObject = stream;
-              void el.play().catch(() => {});
-            }
-          }}
-        />
+        <audio ref={audioRef} autoPlay playsInline />
       ) : null}
 
       {label ? (

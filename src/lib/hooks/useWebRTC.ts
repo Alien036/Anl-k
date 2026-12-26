@@ -25,6 +25,11 @@ import type {
 
 const NO_ANSWER_TIMEOUT_MS = 45_000;
 
+export interface AudioOutputOption {
+  deviceId: string;
+  label: string;
+}
+
 export interface StartCallParams {
   chatId: string;
   peer: Pick<UserProfile, "uid" | "displayName" | "photoURL">;
@@ -39,6 +44,11 @@ export interface UseWebRTCReturn {
   isMuted: boolean;
   isCameraOff: boolean;
   isSpeakerOn: boolean;
+  remoteVolume: number;
+  audioOutputs: AudioOutputOption[];
+  selectedAudioOutputId: string;
+  sinkIdSupported: boolean;
+  audioOutputHint: string | null;
   facingMode: "user" | "environment";
   durationSec: number;
   connectionLabel: string;
@@ -54,6 +64,7 @@ export interface UseWebRTCReturn {
   toggleCamera: () => void;
   switchCamera: () => Promise<void>;
   toggleSpeaker: () => void;
+  setAudioOutput: (deviceId: string) => void;
 }
 
 function getTurkishMediaError(err: unknown): string {
@@ -84,6 +95,23 @@ function getTurkishMediaError(err: unknown): string {
   }
 }
 
+function formatAudioOutputLabel(device: MediaDeviceInfo, index: number): string {
+  const raw = device.label?.trim();
+  if (raw) {
+    const lower = raw.toLowerCase();
+    if (device.deviceId === "default") {
+      return `Varsayılan (${raw.replace(/^default\s*-\s*/i, "")})`;
+    }
+    if (lower.includes("speaker") || lower.includes("hoparlör")) {
+      return `Hoparlör (${raw})`;
+    }
+    return raw;
+  }
+  if (device.deviceId === "default") return "Varsayılan / Ahize";
+  if (device.deviceId === "communications") return "İletişim / Ahize";
+  return index === 0 ? "Hoparlör" : `Ses Çıkışı ${index + 1}`;
+}
+
 export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
   const [activeCall, setActiveCall] = useState<CallSession | null>(null);
   const [incomingCall, setIncomingCall] = useState<IncomingCallPayload | null>(
@@ -94,6 +122,11 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
   const [isMuted, setIsMuted] = useState(false);
   const [isCameraOff, setIsCameraOff] = useState(false);
   const [isSpeakerOn, setIsSpeakerOn] = useState(true);
+  const [remoteVolume, setRemoteVolume] = useState(1);
+  const [audioOutputs, setAudioOutputs] = useState<AudioOutputOption[]>([]);
+  const [selectedAudioOutputId, setSelectedAudioOutputId] = useState("default");
+  const [sinkIdSupported, setSinkIdSupported] = useState(false);
+  const [audioOutputHint, setAudioOutputHint] = useState<string | null>(null);
   const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
   const [durationSec, setDurationSec] = useState(0);
   const [mediaWarning, setMediaWarning] = useState<string | null>(null);
@@ -106,6 +139,7 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
   const activeCallRef = useRef<CallSession | null>(null);
   const noAnswerTimerRef = useRef<number | null>(null);
   const demoTimerRef = useRef<number | null>(null);
+  const hintTimerRef = useRef<number | null>(null);
   const unsubCallRef = useRef<(() => void) | null>(null);
   const unsubIceRef = useRef<(() => void) | null>(null);
   const remoteDescSetRef = useRef(false);
@@ -114,6 +148,61 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
   const loggedCallsRef = useRef<Set<string>>(new Set());
 
   activeCallRef.current = activeCall;
+
+  const refreshAudioOutputs = useCallback(async () => {
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.enumerateDevices
+    ) {
+      return;
+    }
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const outputs = devices
+        .filter((d) => d.kind === "audiooutput")
+        .map((d, idx) => ({
+          deviceId: d.deviceId || `output-${idx}`,
+          label: formatAudioOutputLabel(d, idx),
+        }));
+      setAudioOutputs(outputs);
+      setSelectedAudioOutputId((curr) => {
+        if (outputs.length === 0) return "default";
+        if (outputs.some((o) => o.deviceId === curr)) return curr;
+        return outputs[0].deviceId;
+      });
+    } catch {
+      // ignore enumeration restriction
+    }
+  }, []);
+
+  // Detect setSinkId capability and subscribe to live devicechange events
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const proto = HTMLMediaElement.prototype as HTMLMediaElement & {
+      setSinkId?: (id: string) => Promise<void>;
+    };
+    setSinkIdSupported(typeof proto.setSinkId === "function");
+
+    void refreshAudioOutputs();
+
+    const md = navigator.mediaDevices;
+    if (!md?.addEventListener) return;
+    const onDeviceChange = () => {
+      void refreshAudioOutputs();
+    };
+    md.addEventListener("devicechange", onDeviceChange);
+    return () => {
+      md.removeEventListener("devicechange", onDeviceChange);
+    };
+  }, [refreshAudioOutputs]);
+
+  const flashAudioHint = useCallback((text: string) => {
+    setAudioOutputHint(text);
+    if (hintTimerRef.current) window.clearTimeout(hintTimerRef.current);
+    hintTimerRef.current = window.setTimeout(() => {
+      setAudioOutputHint(null);
+    }, 3800);
+  }, []);
 
   const clearTimers = useCallback(() => {
     if (noAnswerTimerRef.current) {
@@ -156,14 +245,45 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
     setRemoteStream(null);
     setIsMuted(false);
     setIsCameraOff(false);
+    setIsSpeakerOn(true);
+    setRemoteVolume(1);
     setDurationSec(0);
     setMediaWarning(null);
+    setAudioOutputHint(null);
     setPeerConnState("new");
   }, [clearTimers]);
+
+  // Only end call when the tab/window is actually closing (pagehide / beforeunload), NEVER on visibilitychange
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const handlePageClosing = (event: PageTransitionEvent | BeforeUnloadEvent) => {
+      if ("persisted" in event && event.persisted) return;
+      const current = activeCallRef.current;
+      if (!current || !currentUser) return;
+      const finalStatus =
+        current.status === "ringing" && current.callerId === currentUser.uid
+          ? "missed"
+          : "ended";
+      void updateCallSession(current.id, {
+        status: finalStatus,
+        endedAt: Date.now(),
+      });
+      void clearIncomingCall(current.calleeId);
+    };
+
+    window.addEventListener("pagehide", handlePageClosing);
+    window.addEventListener("beforeunload", handlePageClosing);
+    return () => {
+      window.removeEventListener("pagehide", handlePageClosing);
+      window.removeEventListener("beforeunload", handlePageClosing);
+    };
+  }, [currentUser]);
 
   // Cleanup everything on unmount
   useEffect(() => {
     return () => {
+      if (hintTimerRef.current) window.clearTimeout(hintTimerRef.current);
       cleanupPeer();
     };
   }, [cleanupPeer]);
@@ -176,7 +296,6 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
         setIncomingCall(null);
         return;
       }
-      // If user is already in a different active call, automatically respond busy
       if (
         activeCallRef.current &&
         activeCallRef.current.id !== payload.callId
@@ -274,9 +393,10 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
         localStreamRef.current = stream;
         setLocalStream(stream);
         setIsCameraOff(mode !== "video");
+        // Re-enumerate audiooutput devices now that permission is granted so real device names appear
+        void refreshAudioOutputs();
         return stream;
       } catch (err) {
-        // For video call, fallback to audio-only if camera fails
         if (mode === "video") {
           try {
             const audioOnly = await navigator.mediaDevices.getUserMedia({
@@ -289,6 +409,7 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
             setMediaWarning(
               "Kamera başlatılamadı; arama yalnızca ses ile devam ediyor."
             );
+            void refreshAudioOutputs();
             return audioOnly;
           } catch (audioErr) {
             if (isDemoMode) {
@@ -310,7 +431,7 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
         return null;
       }
     },
-    []
+    [refreshAudioOutputs]
   );
 
   const setupPeerConnection = useCallback(
@@ -456,7 +577,6 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
       setFacingMode("user");
 
       const stream = await acquireMedia(mode, "user");
-      // In live Firebase mode, abort if media failed with a clear Turkish error
       if (!stream && !isDemoMode) {
         return;
       }
@@ -496,7 +616,6 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
       setActiveCall(session);
       attachSessionListener(session.id, true);
 
-      // 45-second unanswered timeout -> mark as missed & clean up
       noAnswerTimerRef.current = window.setTimeout(() => {
         const curr = activeCallRef.current;
         if (curr && curr.id === session.id && curr.status === "ringing") {
@@ -513,7 +632,6 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
         }
       }, NO_ANSWER_TIMEOUT_MS);
 
-      // Single-tab local Demo Mode convenience auto-connect
       if (isDemoMode) {
         demoTimerRef.current = window.setTimeout(() => {
           if (
@@ -734,9 +852,47 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
     }
   }, [facingMode]);
 
+  const setAudioOutput = useCallback(
+    (deviceId: string) => {
+      setSelectedAudioOutputId(deviceId);
+      setIsSpeakerOn(true);
+      setRemoteVolume(1);
+      const found = audioOutputs.find((o) => o.deviceId === deviceId);
+      if (found) {
+        flashAudioHint(`Ses çıkışı: ${found.label}`);
+      }
+    },
+    [audioOutputs, flashAudioHint]
+  );
+
   const toggleSpeaker = useCallback(() => {
-    setIsSpeakerOn((prev) => !prev);
-  }, []);
+    // If browser supports setSinkId and has exactly 2 audio outputs, toggle directly between them
+    if (sinkIdSupported && audioOutputs.length === 2) {
+      const next =
+        audioOutputs.find((o) => o.deviceId !== selectedAudioOutputId) ??
+        audioOutputs[0];
+      setAudioOutput(next.deviceId);
+      return;
+    }
+
+    // Fallback for iOS Safari / single-output devices: switch between full speaker & low-volume earpiece mode + info toast
+    setIsSpeakerOn((prev) => {
+      const next = !prev;
+      setRemoteVolume(next ? 1 : 0.35);
+      flashAudioHint(
+        next
+          ? "Hoparlör modu açık • Ses çıkışını cihazınızın kontrol merkezinden de değiştirebilirsiniz"
+          : "Düşük ses (ahize) modu • Ses çıkışını cihazınızın kontrol merkezinden de değiştirebilirsiniz"
+      );
+      return next;
+    });
+  }, [
+    audioOutputs,
+    flashAudioHint,
+    selectedAudioOutputId,
+    setAudioOutput,
+    sinkIdSupported,
+  ]);
 
   const clearCallError = useCallback(() => setCallError(null), []);
 
@@ -770,6 +926,11 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
     isMuted,
     isCameraOff,
     isSpeakerOn,
+    remoteVolume,
+    audioOutputs,
+    selectedAudioOutputId,
+    sinkIdSupported,
+    audioOutputHint,
     facingMode,
     durationSec,
     connectionLabel,
@@ -785,5 +946,6 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
     toggleCamera,
     switchCamera,
     toggleSpeaker,
+    setAudioOutput,
   };
 }

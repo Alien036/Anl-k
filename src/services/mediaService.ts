@@ -26,6 +26,7 @@ export async function uploadChatPhoto(params: {
   });
   onProgress?.(25);
 
+  const cleanCaption = caption?.trim();
   const mediaId = `med_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
   if (!isCloudinaryConfigured) {
@@ -41,7 +42,7 @@ export async function uploadChatPhoto(params: {
         height: compressed.height,
         mimeType: compressed.mimeType,
         size: compressed.size,
-        caption: caption?.trim() || undefined,
+        ...(cleanCaption ? { caption: cleanCaption } : {}),
       };
     }
     throw new Error(
@@ -69,7 +70,7 @@ export async function uploadChatPhoto(params: {
     height: result.height || compressed.height,
     mimeType: compressed.mimeType,
     size: result.bytes || compressed.size,
-    caption: caption?.trim() || undefined,
+    ...(cleanCaption ? { caption: cleanCaption } : {}),
   };
 }
 

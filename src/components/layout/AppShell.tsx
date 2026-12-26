@@ -39,7 +39,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="h-[100dvh] w-full flex flex-col md:flex-row bg-[#0d1111] overflow-hidden">
+    <div className="h-[var(--app-height,100dvh)] w-full flex flex-col md:flex-row bg-[#0d1111] overflow-hidden overscroll-none">
       <Suspense
         fallback={
           <div className="hidden md:block md:w-14 bg-[#161717] border-r border-[#262727]" />

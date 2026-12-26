@@ -85,7 +85,8 @@ export default function ChatRoomPage() {
   const router = useRouter();
   const { user } = useApp();
   const webrtc = useCall();
-  const { viewportHeight, isKeyboardOpen } = useKeyboardViewport();
+  const { viewportHeight, keyboardHeight, isKeyboardOpen } =
+    useKeyboardViewport();
 
   const [chat, setChat] = useState<ChatSummary | null>(
     () => getCachedChatByIdSync(chatId) ?? null
@@ -194,7 +195,7 @@ export default function ChatRoomPage() {
       });
       prevCountRef.current = messages.length;
     }
-  }, [messages.length, isKeyboardOpen]);
+  }, [messages.length, isKeyboardOpen, keyboardHeight, viewportHeight]);
 
   // In-chat search matches
   const searchMatchIds = useMemo(() => {
@@ -363,18 +364,12 @@ export default function ChatRoomPage() {
     return formatLastSeen(peerPresence.online, peerPresence.lastSeen);
   })();
 
-  const containerStyle: React.CSSProperties | undefined =
-    isKeyboardOpen && viewportHeight
-      ? { height: `${viewportHeight}px` }
-      : undefined;
-
   const activeSearchMessageId =
     searchMatchIds.length > 0 ? searchMatchIds[activeMatchIdx] : undefined;
 
   return (
     <div
-      style={containerStyle}
-      className={`flex flex-col h-full min-h-0 overflow-hidden relative ${theme.wallpaperClass}`}
+      className={`fixed inset-x-0 top-0 h-[var(--app-height,100dvh)] md:static md:h-full flex flex-col min-h-0 overflow-hidden overscroll-none z-20 md:z-auto ${theme.wallpaperClass}`}
     >
       {/* Top Chat Header (#161717) */}
       <header className="relative z-20 flex items-center justify-between gap-2 px-3 sm:px-4 h-[60px] border-b border-[#262727] bg-[#161717] safe-top shrink-0">
