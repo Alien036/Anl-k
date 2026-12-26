@@ -1,5 +1,7 @@
 import {
+  get,
   onChildAdded,
+  onDisconnect,
   onValue,
   push as rtdbPush,
   ref as rtdbRef,
@@ -20,9 +22,36 @@ import type {
   CallMode,
   CallSession,
   CallStatus,
+  IncomingCallPayload,
 } from "@/types/chat";
 
+export function buildIceServers(): RTCIceServer[] {
+  const servers: RTCIceServer[] = [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:stun1.l.google.com:19302" },
+  ];
+
+  const turnUrl = process.env.NEXT_PUBLIC_TURN_URL?.trim();
+  if (turnUrl) {
+    const urls = turnUrl
+      .split(",")
+      .map((u) => u.trim())
+      .filter(Boolean);
+    if (urls.length > 0) {
+      servers.push({
+        urls,
+        username: process.env.NEXT_PUBLIC_TURN_USERNAME?.trim() || undefined,
+        credential: process.env.NEXT_PUBLIC_TURN_CREDENTIAL?.trim() || undefined,
+      });
+    }
+  }
+  return servers;
+}
+
 export async function fetchIceServers(): Promise<RTCIceServer[]> {
+  const localServers = buildIceServers();
+  if (localServers.length > 2) return localServers;
+
   try {
     const res = await fetch("/api/turn");
     if (res.ok) {
@@ -32,27 +61,29 @@ export async function fetchIceServers(): Promise<RTCIceServer[]> {
       }
     }
   } catch {
-    // fallback to public Google STUN
+    // fallback to default Google STUN
   }
-  return [
-    { urls: "stun:stun.l.google.com:19302" },
-    { urls: "stun:stun1.l.google.com:19302" },
-  ];
+  return localServers;
+}
+
+export function generateCallId(): string {
+  return `call_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
 export async function createCallSession(params: {
+  callId?: string;
   chatId: string;
   callerId: string;
   callerName: string;
-  callerPhotoURL?: string;
+  callerAvatar?: string;
   calleeId: string;
   calleeName: string;
-  calleePhotoURL?: string;
-  mode: CallMode;
-  offer?: RTCSessionDescriptionInit;
+  calleeAvatar?: string;
+  type: CallMode;
+  offer?: { type: RTCSdpType; sdp: string };
 }): Promise<CallSession> {
   const now = Date.now();
-  const id = `call_${now}_${Math.random().toString(36).slice(2, 7)}`;
+  const id = params.callId ?? generateCallId();
 
   const session: CallSession = {
     id,
@@ -60,12 +91,16 @@ export async function createCallSession(params: {
     callerId: params.callerId,
     calleeId: params.calleeId,
     callerName: params.callerName,
-    callerPhotoURL: params.callerPhotoURL,
+    callerAvatar: params.callerAvatar,
+    callerPhotoURL: params.callerAvatar,
     calleeName: params.calleeName,
-    calleePhotoURL: params.calleePhotoURL,
-    mode: params.mode,
+    calleeAvatar: params.calleeAvatar,
+    calleePhotoURL: params.calleeAvatar,
+    type: params.type,
+    mode: params.type,
     status: "ringing",
-    offer: params.offer,
+    ...(params.offer ? { offer: params.offer } : {}),
+    createdAt: now,
     startedAt: now,
   };
 
@@ -80,12 +115,57 @@ export async function createCallSession(params: {
   const fb = getFirebaseServices();
   if (!fb) return session;
 
-  await rtdbSet(rtdbRef(fb.db, `calls/${id}`), session);
-  await rtdbSet(rtdbRef(fb.db, `userIncomingCalls/${params.calleeId}/${id}`), {
+  const incomingPayload: IncomingCallPayload = {
     callId: id,
-    startedAt: now,
-  });
+    callerId: params.callerId,
+    callerName: params.callerName,
+    callerAvatar: params.callerAvatar ?? "",
+    type: params.type,
+    chatId: params.chatId,
+    createdAt: now,
+  };
+
+  const incomingRef = rtdbRef(fb.db, `incomingCalls/${params.calleeId}`);
+  const callRef = rtdbRef(fb.db, `calls/${id}`);
+
+  await rtdbSet(callRef, session);
+  await rtdbSet(incomingRef, incomingPayload);
+
+  // If caller disconnects abruptly while ringing, clean up incoming call
+  void onDisconnect(incomingRef).remove();
+
   return session;
+}
+
+export async function getCallSessionById(
+  callId: string
+): Promise<CallSession | null> {
+  if (!callId) return null;
+
+  if (isDemoMode) {
+    const state = await getDemoState();
+    return state.calls[callId] ?? null;
+  }
+
+  const fb = getFirebaseServices();
+  if (!fb) return null;
+
+  const snap = await get(rtdbRef(fb.db, `calls/${callId}`));
+  if (!snap.exists()) return null;
+  const raw = snap.val() as CallSession;
+  return {
+    ...raw,
+    id: raw.id || callId,
+    type: raw.type || raw.mode || "audio",
+    mode: raw.mode || raw.type || "audio",
+  };
+}
+
+export async function clearIncomingCall(calleeUid: string): Promise<void> {
+  if (!calleeUid || isDemoMode) return;
+  const fb = getFirebaseServices();
+  if (!fb) return;
+  await rtdbRemove(rtdbRef(fb.db, `incomingCalls/${calleeUid}`)).catch(() => {});
 }
 
 export async function updateCallSession(
@@ -106,12 +186,31 @@ export async function updateCallSession(
   await rtdbUpdate(rtdbRef(fb.db, `calls/${callId}`), patch);
 }
 
-export async function finishCallSession(
-  session: CallSession,
-  finalStatus: Extract<CallStatus, "ended" | "rejected" | "missed" | "busy">,
-  currentUid: string
-): Promise<void> {
+export async function acceptCallSignal(params: {
+  callId: string;
+  calleeUid: string;
+  answer?: { type: RTCSdpType; sdp: string };
+}): Promise<void> {
+  const { callId, calleeUid, answer } = params;
   const now = Date.now();
+
+  await updateCallSession(callId, {
+    status: "accepted",
+    connectedAt: now,
+    ...(answer ? { answer } : {}),
+  });
+  await clearIncomingCall(calleeUid);
+}
+
+export async function finishCallSession(params: {
+  session: CallSession;
+  finalStatus: Extract<CallStatus, "ended" | "rejected" | "missed" | "busy">;
+  currentUid: string;
+  logToChat: boolean;
+}): Promise<void> {
+  const { session, finalStatus, currentUid, logToChat } = params;
+  const now = Date.now();
+  const mode = session.type || session.mode || "audio";
   const durationSec =
     finalStatus === "ended" && session.connectedAt
       ? Math.max(1, Math.round((now - session.connectedAt) / 1000))
@@ -120,31 +219,39 @@ export async function finishCallSession(
   await updateCallSession(session.id, {
     status: finalStatus,
     endedAt: now,
-  });
+  }).catch(() => {});
+
+  await clearIncomingCall(session.calleeId);
 
   const mappedStatus = finalStatus === "ended" ? "completed" : finalStatus;
-  const labelMode = session.mode === "video" ? "Görüntülü arama" : "Sesli arama";
-  const summaryText =
-    mappedStatus === "completed"
-      ? `${labelMode} • ${formatDuration(durationSec)}`
-      : mappedStatus === "missed"
-        ? `Cevapsız ${labelMode.toLowerCase()}`
-        : mappedStatus === "rejected"
-          ? `Reddedilen ${labelMode.toLowerCase()}`
-          : `Meşgul (${labelMode.toLowerCase()})`;
+  const labelCap = mode === "video" ? "Görüntülü arama" : "Sesli arama";
+  const labelLower = mode === "video" ? "görüntülü arama" : "sesli arama";
 
-  await sendCallSystemMessage({
-    chatId: session.chatId,
-    senderId: session.callerId,
-    callMeta: {
-      callId: session.id,
-      mode: session.mode,
-      status: mappedStatus,
-      durationSec,
-      callerId: session.callerId,
-    },
-    summaryText,
-  });
+  const summaryText =
+    mappedStatus === "completed" && durationSec > 0
+      ? `${labelCap} • ${formatDuration(durationSec)}`
+      : mappedStatus === "missed"
+        ? `Cevapsız ${labelLower}`
+        : mappedStatus === "rejected"
+          ? `Reddedilen ${labelLower}`
+          : mappedStatus === "busy"
+            ? `Meşgul (${labelLower})`
+            : `${labelCap} sonlandı`;
+
+  if (logToChat) {
+    await sendCallSystemMessage({
+      chatId: session.chatId,
+      senderId: session.callerId,
+      callMeta: {
+        callId: session.id,
+        mode,
+        status: mappedStatus,
+        durationSec,
+        callerId: session.callerId,
+      },
+      summaryText,
+    }).catch(() => {});
+  }
 
   const isOutgoing = session.callerId === currentUid;
   const historyItem: CallHistoryItem = {
@@ -152,9 +259,11 @@ export async function finishCallSession(
     chatId: session.chatId,
     peerId: isOutgoing ? session.calleeId : session.callerId,
     peerName: isOutgoing ? session.calleeName : session.callerName,
-    peerPhotoURL: isOutgoing ? session.calleePhotoURL : session.callerPhotoURL,
+    peerPhotoURL: isOutgoing
+      ? session.calleeAvatar || session.calleePhotoURL
+      : session.callerAvatar || session.callerPhotoURL,
     direction: isOutgoing ? "outgoing" : "incoming",
-    mode: session.mode,
+    mode,
     status: mappedStatus,
     durationSec,
     createdAt: now,
@@ -172,9 +281,6 @@ export async function finishCallSession(
 
   const fb = getFirebaseServices();
   if (!fb) return;
-  await rtdbRemove(
-    rtdbRef(fb.db, `userIncomingCalls/${session.calleeId}/${session.id}`)
-  ).catch(() => {});
   await rtdbSet(
     rtdbRef(fb.db, `callHistory/${currentUid}/${session.id}`),
     historyItem
@@ -186,12 +292,21 @@ export async function addIceCandidateSignal(
   role: "caller" | "callee",
   candidate: RTCIceCandidateInit
 ): Promise<void> {
+  const cleanCandidate: RTCIceCandidateInit = {
+    candidate: candidate.candidate ?? "",
+    sdpMid: candidate.sdpMid ?? null,
+    sdpMLineIndex: candidate.sdpMLineIndex ?? null,
+    ...(candidate.usernameFragment
+      ? { usernameFragment: candidate.usernameFragment }
+      : {}),
+  };
+
   if (isDemoMode) {
     await mutateDemoState((draft) => {
       if (!draft.iceCandidates[callId]) {
         draft.iceCandidates[callId] = { caller: [], callee: [] };
       }
-      draft.iceCandidates[callId][role].push(candidate);
+      draft.iceCandidates[callId][role].push(cleanCandidate);
     });
     return;
   }
@@ -200,7 +315,7 @@ export async function addIceCandidateSignal(
   if (!fb) return;
   await rtdbPush(
     rtdbRef(fb.db, `calls/${callId}/${role}Candidates`),
-    candidate
+    cleanCandidate
   );
 }
 
@@ -218,7 +333,17 @@ export function subscribeCallSession(
   if (!fb) return () => {};
 
   return onValue(rtdbRef(fb.db, `calls/${callId}`), (snap) => {
-    onUpdate((snap.val() as CallSession | null) ?? null);
+    if (!snap.exists()) {
+      onUpdate(null);
+      return;
+    }
+    const raw = snap.val() as CallSession;
+    onUpdate({
+      ...raw,
+      id: raw.id || callId,
+      type: raw.type || raw.mode || "audio",
+      mode: raw.mode || raw.type || "audio",
+    });
   });
 }
 
@@ -247,14 +372,14 @@ export function subscribeRemoteIceCandidates(
     rtdbRef(fb.db, `calls/${callId}/${remoteRole}Candidates`),
     (snap) => {
       const val = snap.val() as RTCIceCandidateInit | null;
-      if (val) onCandidate(val);
+      if (val && val.candidate) onCandidate(val);
     }
   );
 }
 
-export function subscribeIncomingCalls(
+export function subscribeIncomingCall(
   myUid: string,
-  onIncoming: (session: CallSession | null) => void
+  onIncoming: (payload: IncomingCallPayload | null) => void
 ): () => void {
   if (!myUid) return () => {};
 
@@ -264,7 +389,19 @@ export function subscribeIncomingCalls(
         const incoming = Object.values(s.calls).find(
           (c) => c.calleeId === myUid && c.status === "ringing"
         );
-        onIncoming(incoming ?? null);
+        if (!incoming) {
+          onIncoming(null);
+          return;
+        }
+        onIncoming({
+          callId: incoming.id,
+          callerId: incoming.callerId,
+          callerName: incoming.callerName,
+          callerAvatar: incoming.callerAvatar || incoming.callerPhotoURL,
+          type: incoming.type || incoming.mode,
+          chatId: incoming.chatId,
+          createdAt: incoming.createdAt || incoming.startedAt,
+        });
       });
     });
   }
@@ -272,32 +409,23 @@ export function subscribeIncomingCalls(
   const fb = getFirebaseServices();
   if (!fb) return () => {};
 
-  return onValue(rtdbRef(fb.db, `userIncomingCalls/${myUid}`), (snap) => {
-    const val = snap.val() as Record<
-      string,
-      { callId: string; startedAt: number }
-    > | null;
-    if (!val) {
+  return onValue(rtdbRef(fb.db, `incomingCalls/${myUid}`), (snap) => {
+    if (!snap.exists()) {
       onIncoming(null);
       return;
     }
-    const latest = Object.values(val).sort((a, b) => b.startedAt - a.startedAt)[0];
-    if (!latest) {
+    const payload = snap.val() as IncomingCallPayload | null;
+    if (!payload?.callId) {
       onIncoming(null);
       return;
     }
-    const unsubOne = onValue(
-      rtdbRef(fb.db, `calls/${latest.callId}`),
-      (callSnap) => {
-        const session = callSnap.val() as CallSession | null;
-        if (session && session.status === "ringing") {
-          onIncoming(session);
-        } else {
-          onIncoming(null);
-        }
-        unsubOne();
-      }
-    );
+    // Ignore stale incoming calls older than 60s
+    if (Date.now() - (payload.createdAt || 0) > 65_000) {
+      void clearIncomingCall(myUid);
+      onIncoming(null);
+      return;
+    }
+    onIncoming(payload);
   });
 }
 
@@ -344,9 +472,9 @@ export async function simulateIncomingDemoCall(
     chatId: "dm_demo-me_demo-selin",
     callerId: caller.uid,
     callerName: caller.displayName,
-    callerPhotoURL: caller.photoURL,
+    callerAvatar: caller.photoURL,
     calleeId: myUid,
     calleeName: myName,
-    mode,
+    type: mode,
   });
 }

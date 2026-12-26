@@ -6,20 +6,29 @@ export async function GET() {
     { urls: "stun:stun1.l.google.com:19302" },
   ];
 
-  const turnUrls = process.env.TURN_SERVER_URLS?.split(",")
+  const rawTurn =
+    process.env.NEXT_PUBLIC_TURN_URL || process.env.TURN_SERVER_URLS || "";
+  const turnUrls = rawTurn
+    .split(",")
     .map((u) => u.trim())
     .filter(Boolean);
 
-  if (turnUrls && turnUrls.length > 0) {
+  if (turnUrls.length > 0) {
     iceServers.push({
       urls: turnUrls,
-      username: process.env.TURN_USERNAME || undefined,
-      credential: process.env.TURN_CREDENTIAL || undefined,
+      username:
+        process.env.NEXT_PUBLIC_TURN_USERNAME ||
+        process.env.TURN_USERNAME ||
+        undefined,
+      credential:
+        process.env.NEXT_PUBLIC_TURN_CREDENTIAL ||
+        process.env.TURN_CREDENTIAL ||
+        undefined,
     });
   }
 
   return NextResponse.json({
     iceServers,
-    turnConfigured: Boolean(turnUrls && turnUrls.length > 0),
+    turnConfigured: turnUrls.length > 0,
   });
 }

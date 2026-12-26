@@ -13,6 +13,7 @@ import { AppShell } from "@/components/layout/AppShell";
 import { Header } from "@/components/layout/Header";
 import { Avatar } from "@/components/ui/Avatar";
 import { useApp } from "@/context/AppContext";
+import { useCall } from "@/context/CallProvider";
 import {
   simulateIncomingDemoCall,
   subscribeCallHistory,
@@ -22,7 +23,8 @@ import { isDemoMode } from "@/lib/firebase";
 import type { CallHistoryItem } from "@/types/chat";
 
 export default function CallsPage() {
-  const { user, webrtc } = useApp();
+  const { user } = useApp();
+  const webrtc = useCall();
   const [history, setHistory] = useState<CallHistoryItem[]>([]);
 
   useEffect(() => {

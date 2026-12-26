@@ -2,17 +2,28 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  acceptCallSignal,
   addIceCandidateSignal,
+  clearIncomingCall,
   createCallSession,
   fetchIceServers,
   finishCallSession,
+  generateCallId,
+  getCallSessionById,
   subscribeCallSession,
-  subscribeIncomingCalls,
+  subscribeIncomingCall,
   subscribeRemoteIceCandidates,
   updateCallSession,
 } from "@/services/callService";
 import { isDemoMode } from "@/lib/firebase";
-import type { CallMode, CallSession, CallStatus, UserProfile } from "@/types/chat";
+import type {
+  CallMode,
+  CallSession,
+  IncomingCallPayload,
+  UserProfile,
+} from "@/types/chat";
+
+const NO_ANSWER_TIMEOUT_MS = 45_000;
 
 export interface StartCallParams {
   chatId: string;
@@ -22,7 +33,7 @@ export interface StartCallParams {
 
 export interface UseWebRTCReturn {
   activeCall: CallSession | null;
-  incomingCall: CallSession | null;
+  incomingCall: IncomingCallPayload | null;
   localStream: MediaStream | null;
   remoteStream: MediaStream | null;
   isMuted: boolean;
@@ -32,6 +43,8 @@ export interface UseWebRTCReturn {
   durationSec: number;
   connectionLabel: string;
   mediaWarning: string | null;
+  callError: string | null;
+  clearCallError: () => void;
   startCall: (params: StartCallParams) => Promise<void>;
   acceptCall: () => Promise<void>;
   rejectCall: () => Promise<void>;
@@ -43,9 +56,39 @@ export interface UseWebRTCReturn {
   toggleSpeaker: () => void;
 }
 
+function getTurkishMediaError(err: unknown): string {
+  if (typeof window !== "undefined" && !window.isSecureContext) {
+    return "Sesli ve görüntülü arama için güvenli HTTPS bağlantısı (veya localhost) gereklidir.";
+  }
+  const name =
+    err instanceof DOMException
+      ? err.name
+      : typeof err === "object" && err !== null && "name" in err
+        ? String((err as { name: unknown }).name)
+        : "";
+
+  switch (name) {
+    case "NotAllowedError":
+    case "PermissionDeniedError":
+      return "Mikrofon veya kamera izni reddedildi. Tarayıcı adres çubuğundan izin verip tekrar deneyin.";
+    case "NotFoundError":
+    case "DevicesNotFoundError":
+      return "Kullanılabilir mikrofon veya kamera cihazı bulunamadı.";
+    case "NotReadableError":
+    case "TrackStartError":
+      return "Mikrofon veya kamera şu anda başka bir uygulama tarafından kullanılıyor.";
+    case "OverconstrainedError":
+      return "Kamera ayarları cihazınız tarafından desteklenmiyor.";
+    default:
+      return "Mikrofon/kamera erişimi başlatılamadı. Lütfen tarayıcı izinlerinizi kontrol edin.";
+  }
+}
+
 export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
   const [activeCall, setActiveCall] = useState<CallSession | null>(null);
-  const [incomingCall, setIncomingCall] = useState<CallSession | null>(null);
+  const [incomingCall, setIncomingCall] = useState<IncomingCallPayload | null>(
+    null
+  );
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [isMuted, setIsMuted] = useState(false);
@@ -54,32 +97,51 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
   const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
   const [durationSec, setDurationSec] = useState(0);
   const [mediaWarning, setMediaWarning] = useState<string | null>(null);
+  const [callError, setCallError] = useState<string | null>(null);
+  const [peerConnState, setPeerConnState] =
+    useState<RTCPeerConnectionState>("new");
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const activeCallRef = useRef<CallSession | null>(null);
+  const noAnswerTimerRef = useRef<number | null>(null);
   const demoTimerRef = useRef<number | null>(null);
   const unsubCallRef = useRef<(() => void) | null>(null);
   const unsubIceRef = useRef<(() => void) | null>(null);
+  const remoteDescSetRef = useRef(false);
+  const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const appliedAnswerRef = useRef(false);
+  const loggedCallsRef = useRef<Set<string>>(new Set());
 
   activeCallRef.current = activeCall;
 
-  const cleanupPeer = useCallback(() => {
+  const clearTimers = useCallback(() => {
+    if (noAnswerTimerRef.current) {
+      window.clearTimeout(noAnswerTimerRef.current);
+      noAnswerTimerRef.current = null;
+    }
     if (demoTimerRef.current) {
       window.clearTimeout(demoTimerRef.current);
       demoTimerRef.current = null;
     }
+  }, []);
+
+  const cleanupPeer = useCallback(() => {
+    clearTimers();
     unsubCallRef.current?.();
     unsubCallRef.current = null;
     unsubIceRef.current?.();
     unsubIceRef.current = null;
+
+    remoteDescSetRef.current = false;
+    pendingCandidatesRef.current = [];
     appliedAnswerRef.current = false;
 
     if (pcRef.current) {
       pcRef.current.onicecandidate = null;
       pcRef.current.ontrack = null;
       pcRef.current.onconnectionstatechange = null;
+      pcRef.current.oniceconnectionstatechange = null;
       pcRef.current.close();
       pcRef.current = null;
     }
@@ -89,30 +151,63 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
       }
       localStreamRef.current = null;
     }
+
     setLocalStream(null);
     setRemoteStream(null);
     setIsMuted(false);
     setIsCameraOff(false);
     setDurationSec(0);
     setMediaWarning(null);
-  }, []);
+    setPeerConnState("new");
+  }, [clearTimers]);
 
-  // Listen for incoming calls
+  // Cleanup everything on unmount
+  useEffect(() => {
+    return () => {
+      cleanupPeer();
+    };
+  }, [cleanupPeer]);
+
+  // Continuously listen for incomingCalls/{myUid}
   useEffect(() => {
     if (!currentUser?.uid) return;
-    return subscribeIncomingCalls(currentUser.uid, (session) => {
-      if (activeCallRef.current && session && session.id !== activeCallRef.current.id) {
-        // Already in another call -> notify busy
-        void finishCallSession(session, "busy", currentUser.uid);
+    return subscribeIncomingCall(currentUser.uid, (payload) => {
+      if (!payload) {
+        setIncomingCall(null);
         return;
       }
-      setIncomingCall(session);
+      // If user is already in a different active call, automatically respond busy
+      if (
+        activeCallRef.current &&
+        activeCallRef.current.id !== payload.callId
+      ) {
+        void (async () => {
+          const full = await getCallSessionById(payload.callId);
+          if (full) {
+            await finishCallSession({
+              session: full,
+              finalStatus: "busy",
+              currentUid: currentUser.uid,
+              logToChat: true,
+            });
+          } else {
+            await clearIncomingCall(currentUser.uid);
+          }
+        })();
+        return;
+      }
+      setIncomingCall(payload);
     });
   }, [currentUser?.uid]);
 
-  // Call duration timer while connected
+  // Live duration timer once accepted/connected
   useEffect(() => {
-    if (!activeCall || activeCall.status !== "connected") return;
+    if (
+      !activeCall ||
+      (activeCall.status !== "accepted" && activeCall.status !== "connected")
+    ) {
+      return;
+    }
     const startAt = activeCall.connectedAt || Date.now();
     const tick = () => {
       setDurationSec(Math.max(0, Math.floor((Date.now() - startAt) / 1000)));
@@ -122,47 +217,96 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
     return () => window.clearInterval(id);
   }, [activeCall]);
 
+  const flushPendingCandidates = useCallback(async () => {
+    const pc = pcRef.current;
+    if (!pc || !remoteDescSetRef.current) return;
+    const queued = [...pendingCandidatesRef.current];
+    pendingCandidatesRef.current = [];
+    for (const candidate of queued) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch {
+        // ignore stale candidates
+      }
+    }
+  }, []);
+
   const acquireMedia = useCallback(
-    async (mode: CallMode, facing: "user" | "environment") => {
+    async (
+      mode: CallMode,
+      facing: "user" | "environment"
+    ): Promise<MediaStream | null> => {
       setMediaWarning(null);
+      setCallError(null);
+
+      if (typeof window !== "undefined" && !window.isSecureContext) {
+        const msg =
+          "Sesli ve görüntülü arama için güvenli HTTPS bağlantısı (veya localhost) gereklidir.";
+        setCallError(msg);
+        return null;
+      }
+
       if (
         typeof navigator === "undefined" ||
         !navigator.mediaDevices?.getUserMedia
       ) {
-        setMediaWarning("Tarayıcı kamera/mikrofon erişimini desteklemiyor.");
+        const msg = "Tarayıcınız kamera ve mikrofon erişimini desteklemiyor.";
+        setCallError(msg);
         return null;
       }
+
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
           video:
             mode === "video"
-              ? { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }
+              ? {
+                  facingMode: facing,
+                  width: { ideal: 1280 },
+                  height: { ideal: 720 },
+                }
               : false,
         });
         localStreamRef.current = stream;
         setLocalStream(stream);
         setIsCameraOff(mode !== "video");
         return stream;
-      } catch {
-        // Fallback to audio-only if camera fails
+      } catch (err) {
+        // For video call, fallback to audio-only if camera fails
         if (mode === "video") {
           try {
             const audioOnly = await navigator.mediaDevices.getUserMedia({
-              audio: true,
+              audio: { echoCancellation: true, noiseSuppression: true },
               video: false,
             });
             localStreamRef.current = audioOnly;
             setLocalStream(audioOnly);
             setIsCameraOff(true);
-            setMediaWarning("Kamera erişilemedi, yalnızca ses ile bağlanıldı.");
+            setMediaWarning(
+              "Kamera başlatılamadı; arama yalnızca ses ile devam ediyor."
+            );
             return audioOnly;
-          } catch {
-            setMediaWarning("Mikrofon ve kamera izni verilmedi (simülasyon modu).");
+          } catch (audioErr) {
+            if (isDemoMode) {
+              setMediaWarning(
+                "Mikrofon/kamera erişimi yok (Demo simülasyon modu)."
+              );
+              return null;
+            }
+            setCallError(getTurkishMediaError(audioErr));
             return null;
           }
         }
-        setMediaWarning("Mikrofon izni verilmedi (simülasyon modu).");
+
+        if (isDemoMode) {
+          setMediaWarning("Mikrofon erişimi yok (Demo simülasyon modu).");
+          return null;
+        }
+        setCallError(getTurkishMediaError(err));
         return null;
       }
     },
@@ -189,21 +333,33 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
       }
 
       pc.ontrack = (event) => {
-        for (const track of event.streams[0]?.getTracks() ?? [event.track]) {
-          remote.addTrack(track);
+        const tracks =
+          event.streams[0]?.getTracks() ??
+          (event.track ? [event.track] : []);
+        for (const track of tracks) {
+          if (!remote.getTrackById(track.id)) {
+            remote.addTrack(track);
+          }
         }
         setRemoteStream(new MediaStream(remote.getTracks()));
       };
 
       pc.onicecandidate = (event) => {
         if (event.candidate) {
-          void addIceCandidateSignal(callId, localRole, event.candidate.toJSON());
+          void addIceCandidateSignal(
+            callId,
+            localRole,
+            event.candidate.toJSON()
+          );
         }
       };
 
       pc.onconnectionstatechange = () => {
         const st = pc.connectionState;
+        setPeerConnState(st);
+
         if (st === "connected") {
+          clearTimers();
           void updateCallSession(callId, {
             status: "connected",
             connectedAt: activeCallRef.current?.connectedAt ?? Date.now(),
@@ -211,8 +367,18 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
         } else if (st === "disconnected") {
           void updateCallSession(callId, { status: "reconnecting" });
         } else if (st === "failed") {
-          if (activeCallRef.current && currentUser) {
-            void finishCallSession(activeCallRef.current, "ended", currentUser.uid);
+          const current = activeCallRef.current;
+          if (current && currentUser) {
+            const shouldLog = !loggedCallsRef.current.has(current.id);
+            loggedCallsRef.current.add(current.id);
+            cleanupPeer();
+            setActiveCall(null);
+            void finishCallSession({
+              session: current,
+              finalStatus: "ended",
+              currentUid: currentUser.uid,
+              logToChat: shouldLog,
+            });
           }
         }
       };
@@ -222,13 +388,19 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
         callId,
         remoteRole,
         (candidate) => {
-          void pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
+          if (remoteDescSetRef.current && pcRef.current) {
+            void pcRef.current
+              .addIceCandidate(new RTCIceCandidate(candidate))
+              .catch(() => {});
+          } else {
+            pendingCandidatesRef.current.push(candidate);
+          }
         }
       );
 
       return pc;
     },
-    [currentUser]
+    [cleanupPeer, clearTimers, currentUser]
   );
 
   const attachSessionListener = useCallback(
@@ -239,14 +411,25 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
         setActiveCall(updated);
 
         if (
+          updated.status === "accepted" ||
+          updated.status === "connected"
+        ) {
+          clearTimers();
+        }
+
+        if (
           isCaller &&
-          updated.answer &&
+          updated.answer?.sdp &&
           pcRef.current &&
           !appliedAnswerRef.current
         ) {
           appliedAnswerRef.current = true;
           void pcRef.current
             .setRemoteDescription(new RTCSessionDescription(updated.answer))
+            .then(() => {
+              remoteDescSetRef.current = true;
+              return flushPendingCandidates();
+            })
             .catch(() => {});
         }
 
@@ -259,11 +442,11 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
           cleanupPeer();
           window.setTimeout(() => {
             setActiveCall((curr) => (curr?.id === callId ? null : curr));
-          }, 1200);
+          }, 1100);
         }
       });
     },
-    [cleanupPeer]
+    [cleanupPeer, clearTimers, flushPendingCandidates]
   );
 
   const startCall = useCallback(
@@ -273,59 +456,70 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
       setFacingMode("user");
 
       const stream = await acquireMedia(mode, "user");
-      const tempId = `call_${Date.now()}`;
-      const pc = await setupPeerConnection(tempId, "caller", stream);
+      // In live Firebase mode, abort if media failed with a clear Turkish error
+      if (!stream && !isDemoMode) {
+        return;
+      }
 
-      let offer: RTCSessionDescriptionInit | undefined;
+      const callId = generateCallId();
+      const pc = await setupPeerConnection(callId, "caller", stream);
+
+      let offer: { type: RTCSdpType; sdp: string } | undefined;
       try {
         const desc = await pc.createOffer({
           offerToReceiveAudio: true,
           offerToReceiveVideo: mode === "video",
         });
         await pc.setLocalDescription(desc);
-        offer = { type: desc.type, sdp: desc.sdp };
+        if (desc.sdp) {
+          offer = { type: desc.type, sdp: desc.sdp };
+        }
       } catch {
-        // ignore in environments without WebRTC codec support
+        setCallError("WebRTC bağlantısı başlatılamadı.");
+        cleanupPeer();
+        return;
       }
 
       const session = await createCallSession({
+        callId,
         chatId,
         callerId: currentUser.uid,
         callerName: currentUser.displayName,
-        callerPhotoURL: currentUser.photoURL,
+        callerAvatar: currentUser.photoURL,
         calleeId: peer.uid,
         calleeName: peer.displayName,
-        calleePhotoURL: peer.photoURL,
-        mode,
+        calleeAvatar: peer.photoURL,
+        type: mode,
         offer,
       });
-
-      // Re-bind ICE signaling to real callId
-      pc.onicecandidate = (event) => {
-        if (event.candidate) {
-          void addIceCandidateSignal(
-            session.id,
-            "caller",
-            event.candidate.toJSON()
-          );
-        }
-      };
-      unsubIceRef.current?.();
-      unsubIceRef.current = subscribeRemoteIceCandidates(
-        session.id,
-        "callee",
-        (candidate) => {
-          void pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
-        }
-      );
 
       setActiveCall(session);
       attachSessionListener(session.id, true);
 
-      // In local single-tab Demo Mode, auto-connect after 2.2s so the full active call screen can be tested immediately
+      // 45-second unanswered timeout -> mark as missed & clean up
+      noAnswerTimerRef.current = window.setTimeout(() => {
+        const curr = activeCallRef.current;
+        if (curr && curr.id === session.id && curr.status === "ringing") {
+          const shouldLog = !loggedCallsRef.current.has(curr.id);
+          loggedCallsRef.current.add(curr.id);
+          cleanupPeer();
+          setActiveCall(null);
+          void finishCallSession({
+            session: curr,
+            finalStatus: "missed",
+            currentUid: currentUser.uid,
+            logToChat: shouldLog,
+          });
+        }
+      }, NO_ANSWER_TIMEOUT_MS);
+
+      // Single-tab local Demo Mode convenience auto-connect
       if (isDemoMode) {
         demoTimerRef.current = window.setTimeout(() => {
-          if (activeCallRef.current?.id === session.id && activeCallRef.current.status === "ringing") {
+          if (
+            activeCallRef.current?.id === session.id &&
+            activeCallRef.current.status === "ringing"
+          ) {
             void updateCallSession(session.id, {
               status: "connected",
               connectedAt: Date.now(),
@@ -334,62 +528,129 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
         }, 2200);
       }
     },
-    [acquireMedia, attachSessionListener, cleanupPeer, currentUser, setupPeerConnection]
+    [
+      acquireMedia,
+      attachSessionListener,
+      cleanupPeer,
+      currentUser,
+      setupPeerConnection,
+    ]
   );
 
   const acceptCall = useCallback(async () => {
     if (!incomingCall || !currentUser) return;
-    const target = incomingCall;
+    const payload = incomingCall;
     setIncomingCall(null);
     cleanupPeer();
     setFacingMode("user");
 
-    const stream = await acquireMedia(target.mode, "user");
-    const pc = await setupPeerConnection(target.id, "callee", stream);
+    const fullSession = await getCallSessionById(payload.callId);
+    if (!fullSession || fullSession.status !== "ringing") {
+      await clearIncomingCall(currentUser.uid);
+      setCallError("Arama artık aktif değil.");
+      return;
+    }
 
-    let answer: RTCSessionDescriptionInit | undefined;
-    if (target.offer) {
+    const stream = await acquireMedia(payload.type, "user");
+    if (!stream && !isDemoMode) {
+      await finishCallSession({
+        session: fullSession,
+        finalStatus: "rejected",
+        currentUid: currentUser.uid,
+        logToChat: true,
+      });
+      return;
+    }
+
+    const pc = await setupPeerConnection(fullSession.id, "callee", stream);
+
+    let answer: { type: RTCSdpType; sdp: string } | undefined;
+    if (fullSession.offer?.sdp) {
       try {
-        await pc.setRemoteDescription(new RTCSessionDescription(target.offer));
+        await pc.setRemoteDescription(
+          new RTCSessionDescription(fullSession.offer)
+        );
+        remoteDescSetRef.current = true;
+        await flushPendingCandidates();
+
         const desc = await pc.createAnswer();
         await pc.setLocalDescription(desc);
-        answer = { type: desc.type, sdp: desc.sdp };
+        if (desc.sdp) {
+          answer = { type: desc.type, sdp: desc.sdp };
+        }
       } catch {
-        // fallback for simulated demo call without SDP
+        setCallError("Aramaya bağlanılırken hata oluştu.");
+        cleanupPeer();
+        await finishCallSession({
+          session: fullSession,
+          finalStatus: "ended",
+          currentUid: currentUser.uid,
+          logToChat: false,
+        });
+        return;
       }
     }
 
-    const nextStatus: CallStatus = answer ? "connecting" : "connected";
-    const connectedAt = Date.now();
-    await updateCallSession(target.id, {
-      status: nextStatus,
+    const now = Date.now();
+    await acceptCallSignal({
+      callId: fullSession.id,
+      calleeUid: currentUser.uid,
       answer,
-      connectedAt,
     });
 
-    setActiveCall({ ...target, status: nextStatus, answer, connectedAt });
-    attachSessionListener(target.id, false);
+    setActiveCall({
+      ...fullSession,
+      status: answer ? "accepted" : "connected",
+      answer,
+      connectedAt: now,
+    });
+    attachSessionListener(fullSession.id, false);
   }, [
     acquireMedia,
     attachSessionListener,
     cleanupPeer,
     currentUser,
+    flushPendingCandidates,
     incomingCall,
     setupPeerConnection,
   ]);
 
   const rejectCall = useCallback(async () => {
     if (!incomingCall || !currentUser) return;
-    const target = incomingCall;
+    const payload = incomingCall;
     setIncomingCall(null);
-    await finishCallSession(target, "rejected", currentUser.uid);
+
+    const fullSession = await getCallSessionById(payload.callId);
+    await clearIncomingCall(currentUser.uid);
+    if (fullSession) {
+      const shouldLog = !loggedCallsRef.current.has(fullSession.id);
+      loggedCallsRef.current.add(fullSession.id);
+      await finishCallSession({
+        session: fullSession,
+        finalStatus: "rejected",
+        currentUid: currentUser.uid,
+        logToChat: shouldLog,
+      });
+    }
   }, [currentUser, incomingCall]);
 
   const busyCall = useCallback(async () => {
     if (!incomingCall || !currentUser) return;
-    const target = incomingCall;
+    const payload = incomingCall;
     setIncomingCall(null);
-    await finishCallSession(target, "busy", currentUser.uid);
+
+    const fullSession = await getCallSessionById(payload.callId);
+    await clearIncomingCall(currentUser.uid);
+    if (fullSession) {
+      const shouldLog = !loggedCallsRef.current.has(fullSession.id);
+      loggedCallsRef.current.add(fullSession.id);
+      await finishCallSession({
+        session: fullSession,
+        finalStatus: "busy",
+        currentUid: currentUser.uid,
+        logToChat: shouldLog,
+      });
+    }
   }, [currentUser, incomingCall]);
 
   const endCall = useCallback(async () => {
@@ -399,13 +660,23 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
       setActiveCall(null);
       return;
     }
+
     const finalStatus =
       current.status === "ringing" && current.callerId === currentUser.uid
         ? "missed"
         : "ended";
+    const shouldLog = !loggedCallsRef.current.has(current.id);
+    loggedCallsRef.current.add(current.id);
+
     cleanupPeer();
     setActiveCall(null);
-    await finishCallSession(current, finalStatus, currentUser.uid);
+
+    await finishCallSession({
+      session: current,
+      finalStatus,
+      currentUid: currentUser.uid,
+      logToChat: shouldLog,
+    });
   }, [cleanupPeer, currentUser]);
 
   const toggleMute = useCallback(() => {
@@ -467,27 +738,28 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
     setIsSpeakerOn((prev) => !prev);
   }, []);
 
+  const clearCallError = useCallback(() => setCallError(null), []);
+
   const connectionLabel = (() => {
-    switch (activeCall?.status) {
-      case "ringing":
-        return "Aranıyor...";
-      case "connecting":
-        return "Bağlanıyor...";
-      case "reconnecting":
-        return "Yeniden bağlanıyor...";
-      case "connected":
-        return "Bağlandı";
-      case "rejected":
-        return "Reddedildi";
-      case "busy":
-        return "Meşgul";
-      case "missed":
-        return "Cevapsız";
-      case "ended":
-        return "Arama sonlandı";
-      default:
-        return "";
+    if (!activeCall) return "";
+    if (activeCall.status === "ringing") return "Aranıyor...";
+    if (
+      activeCall.status === "connecting" ||
+      (activeCall.status === "accepted" &&
+        peerConnState !== "connected" &&
+        !isDemoMode)
+    ) {
+      return "Bağlanıyor...";
     }
+    if (activeCall.status === "reconnecting") return "Yeniden bağlanıyor...";
+    if (activeCall.status === "connected" || activeCall.status === "accepted") {
+      return "Bağlandı";
+    }
+    if (activeCall.status === "rejected") return "Reddedildi";
+    if (activeCall.status === "busy") return "Meşgul";
+    if (activeCall.status === "missed") return "Cevapsız";
+    if (activeCall.status === "ended") return "Arama sonlandı";
+    return "";
   })();
 
   return {
@@ -502,6 +774,8 @@ export function useWebRTC(currentUser: UserProfile | null): UseWebRTCReturn {
     durationSec,
     connectionLabel,
     mediaWarning,
+    callError,
+    clearCallError,
     startCall,
     acceptCall,
     rejectCall,

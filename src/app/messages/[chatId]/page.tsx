@@ -32,6 +32,7 @@ import { ChatCustomizeSheet } from "@/components/messages/ChatCustomizeSheet";
 import { ChatProfileSheet } from "@/components/messages/ChatProfileSheet";
 import { MediaLightbox } from "@/components/messages/MediaLightbox";
 import { useApp } from "@/context/AppContext";
+import { useCall } from "@/context/CallProvider";
 import { useKeyboardViewport } from "@/lib/hooks/useKeyboardViewport";
 import { useUserPresence } from "@/lib/hooks/usePresence";
 import {
@@ -82,7 +83,8 @@ export default function ChatRoomPage() {
   const params = useParams<{ chatId: string }>();
   const chatId = params?.chatId ?? "";
   const router = useRouter();
-  const { user, webrtc } = useApp();
+  const { user } = useApp();
+  const webrtc = useCall();
   const { viewportHeight, isKeyboardOpen } = useKeyboardViewport();
 
   const [chat, setChat] = useState<ChatSummary | null>(

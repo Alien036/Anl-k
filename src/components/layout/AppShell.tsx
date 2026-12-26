@@ -3,14 +3,12 @@
 import React, { Suspense, useEffect } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { BottomNav } from "@/components/layout/BottomNav";
-import { IncomingCallModal } from "@/components/calls/IncomingCallModal";
-import { CallOverlay } from "@/components/calls/CallOverlay";
 import { useApp } from "@/context/AppContext";
 import { isDemoMode } from "@/lib/firebase";
 import { Sparkles } from "lucide-react";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const { user, authLoading, webrtc } = useApp();
+  const { user, authLoading } = useApp();
   const router = useRouter();
   const pathname = usePathname();
 
@@ -42,7 +40,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="h-[100dvh] w-full flex flex-col md:flex-row bg-[#0d1111] overflow-hidden">
-      <Suspense fallback={<div className="hidden md:block md:w-14 bg-[#161717] border-r border-[#262727]" />}>
+      <Suspense
+        fallback={
+          <div className="hidden md:block md:w-14 bg-[#161717] border-r border-[#262727]" />
+        }
+      >
         <BottomNav />
       </Suspense>
 
@@ -51,7 +53,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="px-3 py-1 bg-[#161717] border-b border-[#262727] flex items-center justify-center gap-2 text-[11px] text-[#8696a0] shrink-0">
             <Sparkles className="w-3 h-3 text-[#25d366] shrink-0" />
             <span className="truncate">
-              Yerel Demo Modu • <strong className="font-semibold text-[#e9edef]">@{user.username}</strong>
+              Yerel Demo Modu •{" "}
+              <strong className="font-semibold text-[#e9edef]">
+                @{user.username}
+              </strong>
             </span>
           </div>
         ) : null}
@@ -59,14 +64,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {children}
         </div>
       </main>
-
-      <IncomingCallModal
-        call={webrtc.incomingCall}
-        onAccept={() => void webrtc.acceptCall()}
-        onReject={() => void webrtc.rejectCall()}
-        onBusy={() => void webrtc.busyCall()}
-      />
-      <CallOverlay webrtc={webrtc} currentUser={user} />
     </div>
   );
 }

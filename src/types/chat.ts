@@ -127,6 +127,7 @@ export type CallMode = "audio" | "video";
 
 export type CallStatus =
   | "ringing"
+  | "accepted"
   | "connecting"
   | "connected"
   | "reconnecting"
@@ -135,19 +136,33 @@ export type CallStatus =
   | "missed"
   | "busy";
 
+export interface IncomingCallPayload {
+  callId: string;
+  callerId: string;
+  callerName: string;
+  callerAvatar?: string;
+  type: CallMode;
+  chatId: string;
+  createdAt: number;
+}
+
 export interface CallSession {
   id: string;
   chatId: string;
   callerId: string;
   calleeId: string;
   callerName: string;
+  callerAvatar?: string;
   callerPhotoURL?: string;
   calleeName: string;
+  calleeAvatar?: string;
   calleePhotoURL?: string;
+  type: CallMode;
   mode: CallMode;
   status: CallStatus;
-  offer?: RTCSessionDescriptionInit;
-  answer?: RTCSessionDescriptionInit;
+  offer?: { type: RTCSdpType; sdp: string };
+  answer?: { type: RTCSdpType; sdp: string };
+  createdAt: number;
   startedAt: number;
   connectedAt?: number;
   endedAt?: number;

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { MessageSquareText, Phone, Settings, Users } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
+import { InstallPwaButton } from "@/components/pwa/InstallPwaButton";
 import { useApp } from "@/context/AppContext";
 
 export function BottomNav() {
@@ -76,8 +77,10 @@ export function BottomNav() {
         </Link>
       </div>
 
-      {/* Desktop Bottom Icons (Settings + User Profile Avatar) */}
+      {/* Desktop Bottom Icons (Install PWA + Settings + User Profile Avatar) */}
       <div className="hidden md:flex flex-col items-center gap-3 pb-3.5">
+        <InstallPwaButton variant="icon" />
+
         <Link
           href="/settings"
           title="Ayarlar"

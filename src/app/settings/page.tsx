@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { Header } from "@/components/layout/Header";
+import { InstallPwaButton } from "@/components/pwa/InstallPwaButton";
 import { useApp } from "@/context/AppContext";
 import { signOut } from "@/services/authService";
 import { clearChatCache } from "@/lib/chatCache";
@@ -65,6 +66,9 @@ export default function SettingsPage() {
               {notice}
             </div>
           ) : null}
+
+          {/* Install PWA */}
+          <InstallPwaButton variant="card" />
 
           {/* Notifications */}
           <div className="p-4 rounded-3xl bg-zinc-900/70 border border-zinc-800/80 flex items-center justify-between gap-4">

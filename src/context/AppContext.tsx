@@ -11,8 +11,8 @@ import React, {
 import { subscribeAuth } from "@/services/authService";
 import { subscribeToChats } from "@/services/messageService";
 import { useMyPresence } from "@/lib/hooks/usePresence";
-import { useWebRTC, type UseWebRTCReturn } from "@/lib/hooks/useWebRTC";
 import { getCachedChatsSync } from "@/lib/chatCache";
+import { CallProvider } from "@/context/CallProvider";
 import type { ChatSummary, UserProfile } from "@/types/chat";
 
 interface AppContextValue {
@@ -20,7 +20,6 @@ interface AppContextValue {
   authLoading: boolean;
   chats: ChatSummary[];
   totalUnread: number;
-  webrtc: UseWebRTCReturn;
   pushSupported: boolean;
   pushEnabled: boolean;
   enablePushNotifications: () => Promise<boolean>;
@@ -58,11 +57,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return subscribeToChats(user.uid, setChats);
   }, [user?.uid]);
 
-  // Register Service Worker for PWA & Web Push
   useEffect(() => {
     if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
-    void navigator.serviceWorker
-      .register("/sw.js")
+    void navigator.serviceWorker.ready
       .then(async (reg) => {
         const existing = await reg.pushManager.getSubscription();
         setPushEnabled(Boolean(existing));
@@ -108,8 +105,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return true;
   }, [pushSupported, user?.uid]);
 
-  const webrtc = useWebRTC(user);
-
   const totalUnread = useMemo(() => {
     if (!user?.uid) return 0;
     let sum = 0;
@@ -125,7 +120,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       authLoading,
       chats,
       totalUnread,
-      webrtc,
       pushSupported,
       pushEnabled,
       enablePushNotifications,
@@ -135,14 +129,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       authLoading,
       chats,
       totalUnread,
-      webrtc,
       pushSupported,
       pushEnabled,
       enablePushNotifications,
     ]
   );
 
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  return (
+    <AppContext.Provider value={value}>
+      <CallProvider user={user}>{children}</CallProvider>
+    </AppContext.Provider>
+  );
 }
 
 export function useApp(): AppContextValue {

@@ -85,6 +85,13 @@
       }
     },
 
+    "incomingCalls": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null"
+      }
+    },
+
     "userIncomingCalls": {
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",

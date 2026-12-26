@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 import { AppProvider } from "@/context/AppContext";
+import { PwaRegister } from "@/components/pwa/PwaRegister";
 
 const jakarta = Plus_Jakarta_Sans({
   subsets: ["latin", "latin-ext"],
@@ -13,11 +14,20 @@ const jakarta = Plus_Jakarta_Sans({
 export const metadata: Metadata = {
   title: "Anlık — Gerçek Zamanlı Mesajlaşma ve Arama",
   description:
-    "Mobil öncelikli, cache-first, şifreli mesajlaşma, grup sohbeti, fotoğraf paylaşımı ve sesli/görüntülü arama uygulaması.",
-  manifest: "/manifest.json",
+    "Hızlı ve şifreli mesajlaşma, grup sohbeti ve görüntülü arama",
   icons: {
-    icon: "/icon.svg",
-    apple: "/icon.svg",
+    icon: [
+      { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
+      { url: "/icon.svg", type: "image/svg+xml" },
+    ],
+    apple: [
+      {
+        url: "/icons/apple-touch-icon.png",
+        sizes: "180x180",
+        type: "image/png",
+      },
+    ],
   },
   appleWebApp: {
     capable: true,
@@ -31,7 +41,7 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 1,
   viewportFit: "cover",
-  themeColor: "#09090b",
+  themeColor: "#161717",
 };
 
 export default function RootLayout({
@@ -41,7 +51,8 @@ export default function RootLayout({
 }) {
   return (
     <html lang="tr" className={`${jakarta.variable} dark`}>
-      <body className="font-[family-name:var(--font-jakarta)] antialiased bg-zinc-950 text-zinc-100 selection:bg-indigo-500/30">
+      <body className="font-[family-name:var(--font-jakarta)] antialiased bg-[#0d1111] text-[#e9edef] selection:bg-[#25d366]/30">
+        <PwaRegister />
         <AppProvider>{children}</AppProvider>
       </body>
     </html>
